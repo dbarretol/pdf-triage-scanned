@@ -8,7 +8,8 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 
 import pymupdf
@@ -26,7 +27,7 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 # Bump when the classification rules change (code, not thresholds): cached results made by
 # other rules are then analyzed again. Threshold changes are caught by classifier_id().
-CLASSIFIER_VERSION = 2
+CLASSIFIER_VERSION = 3
 
 
 def classifier_id(th: Thresholds = DEFAULT_THRESHOLDS) -> str:
@@ -45,6 +46,8 @@ _SCAN_SOFTWARE = re.compile(
 
 # Text render mode 3 = neither fill nor stroke: the classic invisible OCR layer.
 _INVISIBLE_RENDER_MODE = 3
+# An image drawn on at least this many analyzed pages is decoration, never a scan.
+_MIN_REPEATS = 3
 # Above this many images on one page, only the largest are used for the coverage union.
 _MAX_IMAGES_FOR_COVERAGE = 200
 
@@ -145,14 +148,50 @@ def union_area(boxes: Iterable[Box]) -> float:
     return area
 
 
-def image_coverage(page: pymupdf.Page) -> float:
-    """Share of the page area (0..1) covered by images, as actually drawn."""
+# An image drawn on a page, identified by its xref when that is certain: 0 for inline images
+# and for images that cannot be told apart from others in the page's resources.
+type DrawnImage = tuple[int, Box]  # (xref or 0, box clipped to the page)
+type ResourceImages = dict[tuple[int, int, int], list[int]]  # (width, height, bpc) -> xrefs
+
+
+def resource_images(doc: pymupdf.Document, pno: int) -> ResourceImages:
+    """The images listed in the page's resources, by size. Cheap: reads no image data."""
+    by_size: ResourceImages = {}
+    # get_page_images entries: (xref, smask, width, height, bpc, ...)
+    for img in doc.get_page_images(pno, full=True):
+        by_size.setdefault((img[2], img[3], img[4]), []).append(img[0])
+    return by_size
+
+
+def drawn_images(page: pymupdf.Page, resources: ResourceImages | None = None) -> list[DrawnImage]:
+    """Images as actually drawn on the page (not the resource list).
+
+    Each one gets its xref if exactly one image in ``resources`` has its size. PyMuPDF can
+    give xrefs itself, but it decodes and hashes every image to do it (~0.5 s per page).
+    """
     rect = page.rect
     page_box: Box = (rect.x0, rect.y0, rect.x1, rect.y1)
+    drawn: list[DrawnImage] = []
+    for info in page.get_image_info():
+        if box := _clip(info["bbox"], page_box):
+            xrefs = (resources or {}).get((info["width"], info["height"], info["bpc"]), [])
+            drawn.append((xrefs[0] if len(xrefs) == 1 else 0, box))
+    return drawn
+
+
+def image_coverage(
+    page: pymupdf.Page,
+    images: Sequence[DrawnImage] | None = None,
+    exclude: Collection[int] = (),
+) -> float:
+    """Share of the page area (0..1) covered by images, leaving out those in ``exclude``."""
+    rect = page.rect
     page_area = rect.width * rect.height
     if page_area <= 0:
         return 0.0
-    boxes = [b for info in page.get_image_info() if (b := _clip(info["bbox"], page_box))]
+    if images is None:
+        images = drawn_images(page)
+    boxes = [b for xref, b in images if not (xref and xref in exclude)]
     if len(boxes) > _MAX_IMAGES_FOR_COVERAGE:
         boxes.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
         boxes = boxes[:_MAX_IMAGES_FOR_COVERAGE]
@@ -172,10 +211,19 @@ def count_text(page: pymupdf.Page) -> tuple[int, int]:
 
 
 def level1_page(
-    page: pymupdf.Page, level0: Level0, th: Thresholds = DEFAULT_THRESHOLDS
+    page: pymupdf.Page,
+    level0: Level0,
+    th: Thresholds = DEFAULT_THRESHOLDS,
+    *,
+    images: Sequence[DrawnImage] | None = None,
+    exclude: Collection[int] = (),
 ) -> PageResult:
-    """Detailed verdict: real image coverage and amount of (in)visible text."""
-    coverage = image_coverage(page)
+    """Detailed verdict: real image coverage and amount of (in)visible text.
+
+    Images in ``exclude`` (repeated on several pages: backgrounds, frames,
+    blank fillers, logos) do not count as coverage: a scan never repeats an image.
+    """
+    coverage = image_coverage(page, images, exclude)
     visible, invisible = count_text(page)
     total = visible + invisible
 
@@ -226,10 +274,21 @@ def _analyze_pages(
     memo: Level0Memo = {}
     level0 = [level0_page(doc, pno, th, memo) for pno in range(doc.page_count)]
     results: dict[int, PageResult] = {}
+    images: dict[int, list[DrawnImage]] = {}
+    resources: dict[str, ResourceImages] = {}  # by shared /Resources object
+
+    def page_resources(pno: int) -> ResourceImages:
+        ref = _resources_ref(doc, doc[pno].xref)
+        if ref is None:
+            return resource_images(doc, pno)
+        if ref not in resources:
+            resources[ref] = resource_images(doc, pno)
+        return resources[ref]
 
     def detail(pno: int) -> PageResult:
         if pno not in results:
-            results[pno] = level1_page(doc[pno], level0[pno], th)
+            images[pno] = drawn_images(doc[pno], page_resources(pno))
+            results[pno] = level1_page(doc[pno], level0[pno], th, images=images[pno])
         return results[pno]
 
     escalated = False
@@ -248,6 +307,14 @@ def _analyze_pages(
 
     for pno in to_check:
         detail(pno)
+
+    # An image drawn on several pages is decoration, not a scan: judge those pages again
+    # without it (blank fillers and backgrounds in native books, frames, logos).
+    uses = Counter(xref for imgs in images.values() for xref in {x for x, _ in imgs} if xref)
+    repeated = {xref for xref, n in uses.items() if n >= _MIN_REPEATS}
+    for pno, imgs in images.items():
+        if any(x in repeated for x, _ in imgs):
+            results[pno] = level1_page(doc[pno], level0[pno], th, images=imgs, exclude=repeated)
 
     pages = [
         results.get(pno) or PageResult(number=pno, level0=v, kind=PageKind.TEXT)

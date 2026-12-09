@@ -55,7 +55,9 @@ class Thresholds:
     # Document: share of counted pages needed for a pure class; otherwise MIX.
     pure_class: float = 0.95
     # Document: among image pages (OCR + scanned), share with a text layer needed for OCR.
-    ocr_share: float = 0.9
+    # Calibrated (F3): OCR engines leave covers, blank and picture pages without text, so OCR
+    # books measured 78-100 %; books never OCR'd measured 0 %.
+    ocr_share: float = 0.5
 
 
 @dataclass(slots=True)

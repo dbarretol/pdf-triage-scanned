@@ -22,7 +22,7 @@ in Explorer, and tells you exactly which files still need OCR.
 - **Resumable:** results are kept in a database. Interrupt a run and start it again: it only
   analyzes what is new or changed.
 
-> **Status:** 1.0. Works on Windows; Linux and macOS should work but are not tested.
+> **Status:** [1.0.0](https://github.com/dbarretol/pdf-triage-scanned/releases/tag/v1.0.0), the first stable release. Works on Windows; Linux and macOS should work but are not tested. See [Releases](https://github.com/dbarretol/pdf-triage-scanned/releases) for what changed in each version.
 
 ## Contents
 
@@ -45,7 +45,15 @@ uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
 This adds the `pdftriage` command to your PATH. If it is not found, run `uv tool update-shell`
 once and open a new terminal. Nothing else is needed: no OCR engine and no system libraries.
 
-To update later: `uv tool upgrade pdf-triage-scanned`.
+To install a specific [release](https://github.com/dbarretol/pdf-triage-scanned/releases)
+instead of the latest code, add its tag:
+
+```
+uv tool install git+https://github.com/dbarretol/pdf-triage-scanned@v1.0.0
+```
+
+To update later: `uv tool upgrade pdf-triage-scanned`. To move from a pinned release to a newer
+one, run the install command again with the new tag and `--force`.
 
 ## Quick start
 

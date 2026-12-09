@@ -1,5 +1,6 @@
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -134,3 +135,13 @@ def test_interrupted_run_resumes(library: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(cli, "run_batch", real_run_batch)
     result = _analyze(str(library))
     assert "9 to analyze, 4 already cached." in result.stdout
+
+
+def test_old_database_is_recreated(library: Path, isolated_db: Path) -> None:
+    _analyze(str(library))
+    with sqlite3.connect(isolated_db) as con:
+        con.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    con.close()
+    result = _analyze(str(library))
+    assert "was recreated" in result.output
+    assert "13 to analyze, 0 already cached." in result.stdout

@@ -105,9 +105,28 @@ def test_class_counts(db: Path, sample_pdfs: dict[str, Path]) -> None:
     assert counts[DocClass.SCN] == 0
 
 
-def test_schema_mismatch(db: Path) -> None:
-    Cache(db).close()
+def test_old_schema_is_recreated(db: Path, sample_pdfs: dict[str, Path]) -> None:
+    found = _found(sample_pdfs["text"])
+    with Cache(db) as cache:
+        cache.store(found, classify(sample_pdfs["text"]))
     with sqlite3.connect(db) as con:
-        con.execute("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
-    with pytest.raises(CacheError, match="schema version 999"):
+        con.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    con.close()
+    with Cache(db) as cache:
+        assert cache.recreated_from == "1"
+        assert cache.fresh([found]) == set()  # old rows are gone
+    with Cache(db) as cache:
+        assert cache.recreated_from is None
+
+
+def test_foreign_database_is_never_touched(db: Path) -> None:
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE notes (body TEXT)")
+    con.close()
+    with pytest.raises(CacheError, match="not a pdftriage database"):
         Cache(db)
+    with sqlite3.connect(db) as con:
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master")]
+    con.close()
+    assert tables == ["notes"]

@@ -30,11 +30,6 @@ def test_help_lists_commands() -> None:
         assert command in result.stdout
 
 
-def test_stub_commands_fail_cleanly() -> None:
-    result = runner.invoke(app, ["config", "show"])
-    assert result.exit_code == 1
-
-
 def test_analyze_file(sample_pdfs: dict[str, Path]) -> None:
     result = runner.invoke(app, ["analyze", str(sample_pdfs["mixed"])])
     assert result.exit_code == 0
@@ -302,3 +297,103 @@ def test_paths_print_verbatim(text: str) -> None:
     console = Console(record=True, width=200, emoji=False)
     console.print(f"[dim]>[/] {cli._esc(text)}[dim] <[/]")  # a tag right after, as in cli
     assert console.export_text() == f"> {text} <\n"
+
+
+# --- config -------------------------------------------------------------------------------
+
+
+def _config(*args: str, code: int = 0) -> Result:
+    result = runner.invoke(app, ["config", *args])
+    assert result.exit_code == code, result.output
+    return result
+
+
+def test_config_show_defaults(config_file: Path, isolated_db: Path) -> None:
+    result = _config("show")
+    assert f"Settings file: {config_file}" in result.stdout
+    assert "not created yet" in result.stdout
+    assert f"Database: {isolated_db} (PDFTRIAGE_DB)" in result.stdout
+    assert "renames.jsonl" in result.stdout
+    assert "min_page_text" in result.stdout
+    assert "config.toml" not in result.stdout.split("Thresholds")[1]
+    assert not config_file.exists()  # show never creates it
+
+
+def test_config_set_and_unset(config_file: Path) -> None:
+    result = _config("set", "min_page_text", "250")
+    assert f"Set min_page_text = 250 in {config_file}" in result.stdout
+    assert "outdated" in result.stdout
+    assert "config.toml" in _config("show").stdout.split("Thresholds")[1]
+
+    assert "must be a whole number" in _config("set", "min_page_text", "lots", code=2).output
+    assert "Unknown setting 'colour'" in _config("set", "colour", "red", code=2).output
+
+    assert "the default applies" in _config("unset", "thresholds.min_page_text").stdout
+    assert "already has its default" in _config("unset", "min_page_text").stdout
+
+
+def test_config_db_path(
+    library: Path, tmp_path: Path, isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "configured.db"
+    assert "wins over db_path" in _config("set", "db_path", str(db)).stdout
+    monkeypatch.delenv("PDFTRIAGE_DB")
+    result = _analyze(str(library / "sub"))
+    assert f"Database: {db} (config.toml)" in result.stdout
+    assert db.exists()
+    assert not isolated_db.exists()
+    assert "(--db)" in _analyze(str(library / "sub"), "--db", str(isolated_db)).stdout
+
+
+def test_thresholds_reach_the_analysis(sample_pdfs: dict[str, Path], tmp_path: Path) -> None:
+    book = tmp_path / "mostly_text.pdf"  # 39 text pages and 1 scanned: 97.5 % text
+    shutil.copy(sample_pdfs["mostly_text"], book)
+    assert "[TXT]" in _analyze(str(book)).stdout
+
+    _config("set", "pure_class", "0,99")
+    result = runner.invoke(app, ["report", str(tmp_path)])
+    assert "Thresholds from config.toml: pure_class=0.99" in result.stdout
+    assert "1 file outdated" in result.stdout
+    result = _analyze(str(book))
+    assert "[MIX]" in result.stdout
+
+    _config("unset", "pure_class")
+    assert "[TXT]" in _analyze(str(book)).stdout
+
+
+def test_bad_config_stops_commands(config_file: Path, library: Path) -> None:
+    config_file.write_text("[thresholds]\nmin_page_text = -1\n", encoding="utf-8")
+    result = runner.invoke(app, ["analyze", str(library)])
+    assert result.exit_code == 2
+    assert "Bad settings file" in result.output
+    assert "min_page_text must be a whole number, 0 or more" in result.output
+    assert "config unset <name>" in result.output
+    assert runner.invoke(app, ["untag", "--undo"]).exit_code == 2
+
+    result = _config("show", code=2)
+    assert f"Settings file: {config_file}" in result.stdout  # says which file to fix
+    result = _config("set", "control_sample", "5")
+    assert "still has a problem" in result.output
+    _config("unset", "min_page_text")
+    _config("show")
+
+
+def test_unreadable_config_needs_an_editor(config_file: Path, library: Path) -> None:
+    config_file.write_text("[thresholds\n", encoding="utf-8")
+    result = runner.invoke(app, ["analyze", str(library)])
+    assert result.exit_code == 2
+    assert "not valid TOML" in result.output
+    assert "text editor" in result.output
+    assert "config unset" not in result.output  # it cannot read the file either
+    assert "not valid TOML" in _config("unset", "min_page_text", code=2).output
+
+
+def test_tag_after_a_threshold_change(sample_pdfs: dict[str, Path], tmp_path: Path) -> None:
+    shutil.copy(sample_pdfs["scanned"], tmp_path / "scan.pdf")
+    _analyze(str(tmp_path))
+    _config("set", "min_page_text", "250")
+    result = runner.invoke(app, ["tag", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "1 file not analyzed yet or outdated (changed, or analyzed with other rules)" in (
+        result.stdout
+    )

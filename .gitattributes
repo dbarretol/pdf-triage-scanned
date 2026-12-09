@@ -1,0 +1,3 @@
+# Same line endings in every checkout (ruff format writes LF).
+* text=auto eol=lf
+*.pdf binary

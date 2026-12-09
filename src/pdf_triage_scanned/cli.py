@@ -27,8 +27,23 @@ from rich.text import Text
 from pdf_triage_scanned import __version__
 from pdf_triage_scanned.batch import DEFAULT_TIMEOUT, Outcome, run_batch
 from pdf_triage_scanned.cache import Cache, CacheError
+from pdf_triage_scanned.classify import classifier_id
+from pdf_triage_scanned.config import (
+    CONFIG_ENV_VAR,
+    DB_KEY,
+    THRESHOLD_RULES,
+    ConfigError,
+    ConfigFileError,
+    Settings,
+    load_settings,
+    normalize_key,
+    parse_value,
+    resolve_config_path,
+    set_value,
+    unset_value,
+)
 from pdf_triage_scanned.discover import Discovery, discover
-from pdf_triage_scanned.models import DocClass, DocumentResult, PageKind
+from pdf_triage_scanned.models import DocClass, DocumentResult, PageKind, Thresholds
 from pdf_triage_scanned.paths import DB_ENV_VAR, default_db_path, resolve_db_path
 from pdf_triage_scanned.report import Status, build_report, pct, plan_prune, write_csv
 from pdf_triage_scanned.tagging import (
@@ -85,11 +100,6 @@ def _esc(text: str) -> str:
     if text.endswith("\\") and not text.endswith("\\\\"):
         text += "\\"
     return text
-
-
-def _not_implemented(command: str) -> None:
-    err.print(f"[yellow]'{command}' is not implemented yet.[/yellow]")
-    raise typer.Exit(code=1)
 
 
 def _version_callback(value: bool) -> None:
@@ -231,7 +241,8 @@ DbOption = Annotated[
     typer.Option(
         "--db",
         dir_okay=False,
-        help=f"Results database. Default: ${DB_ENV_VAR}, else {default_db_path()}",
+        help=f"Results database. Default: ${DB_ENV_VAR}, else db_path in config.toml, "
+        f"else {default_db_path()}",
     ),
 ]
 RecursiveOption = Annotated[
@@ -239,15 +250,40 @@ RecursiveOption = Annotated[
 ]
 
 
-def _open_cache(db: Path | None, *, create: bool = True) -> Cache:
-    """Open the results database, printing where it is. Exits on error."""
-    db_path, db_source = resolve_db_path(db)
+def _load_settings() -> Settings:
+    """The settings file, checked. Exits on error: a typo must not go unnoticed."""
+    try:
+        return load_settings()
+    except ConfigError as exc:
+        err.print(f"[red]Bad settings file. {_esc(str(exc))}[/]")
+        if isinstance(exc, ConfigFileError):
+            err.print("Fix the file in a text editor, or delete it to use the defaults.")
+        else:
+            err.print(
+                "Fix the value in the file, or go back to the default with "
+                "'pdftriage config unset <name>'."
+            )
+        raise typer.Exit(code=2) from exc
+
+
+def _db_path(db: Path | None, settings: Settings) -> Path:
+    """Effective database path, printed with where it comes from."""
+    db_path, db_source = resolve_db_path(db, settings.db_path)
     out.print(f"Database: {_esc(str(db_path))} [dim]({db_source})[/]")
+    return db_path
+
+
+def _open_cache(db: Path | None, settings: Settings, *, create: bool = True) -> Cache:
+    """Open the results database, printing where it is. Exits on error."""
+    db_path = _db_path(db, settings)
+    if settings.custom:
+        changed = ", ".join(f"{n}={getattr(settings.thresholds, n):g}" for n in settings.custom)
+        out.print(f"[dim]Thresholds from config.toml: {changed}[/]")
     if not create and not db_path.exists():
         err.print("[yellow]No results yet: run 'pdftriage analyze <folder>' first.[/]")
         raise typer.Exit(code=1)
     try:
-        cache = Cache(db_path)
+        cache = Cache(db_path, classifier_id(settings.thresholds))
     except (CacheError, sqlite3.Error, OSError) as exc:
         err.print(f"[red]Cannot open the database: {_esc(str(exc))}[/]")
         raise typer.Exit(code=2) from exc
@@ -295,7 +331,8 @@ def analyze(
     Results are cached: only new or changed files are analyzed, so an interrupted run
     resumes when started again.
     """
-    with _open_cache(db) as cache:
+    settings = _load_settings()
+    with _open_cache(db, settings) as cache:
         found = discover(path, recursive=recursive, include_cloud=include_cloud)
         fresh = set() if force else cache.fresh(found.files, full=full, retry_errors=retry_errors)
         todo = [f for f in found.files if f.path not in fresh]
@@ -326,7 +363,14 @@ def analyze(
                 progress.advance(task_id)
 
             try:
-                run_batch(todo, on_outcome, workers=workers, timeout=timeout, full=full)
+                run_batch(
+                    todo,
+                    on_outcome,
+                    workers=workers,
+                    timeout=timeout,
+                    full=full,
+                    th=settings.thresholds,
+                )
             except KeyboardInterrupt:
                 cache.commit()
                 progress.stop()
@@ -371,7 +415,7 @@ def report(
     if len(delimiter) != 1:
         err.print("[red]--delimiter must be a single character.[/]")
         raise typer.Exit(code=2)
-    with _open_cache(db, create=False) as cache:
+    with _open_cache(db, _load_settings(), create=False) as cache:
         rep_ = build_report(cache, path, recursive=recursive)
 
     current = rep_.current()
@@ -450,7 +494,7 @@ def prune(
 
     Results on a drive or network share that is not available now are kept.
     """
-    with _open_cache(db, create=False) as cache:
+    with _open_cache(db, _load_settings(), create=False) as cache:
         plan = plan_prune(cache.paths(), path)
         if plan.unreachable:
             out.print(
@@ -566,15 +610,16 @@ def tag(
     A tag already there is replaced, never doubled. Only files with a current result are
     tagged: run 'analyze' first. Every rename is logged and can be undone with 'untag --undo'.
     """
-    with _open_cache(db, create=False) as cache:
+    with _open_cache(db, _load_settings(), create=False) as cache:
         plan = plan_tag(cache, path, recursive=recursive, position=position, detail=detail)
         _print_plan(plan, path, show_all)
         if plan.unchanged:
             out.print(f"{_files(plan.unchanged)} already tagged.")
         if plan.not_current:
             out.print(
-                f"[yellow]Not tagged: {_files(plan.not_current)} not analyzed yet or changed "
-                f"since. Run 'pdftriage analyze {_esc(str(path))}' first.[/]"
+                f"[yellow]Not tagged: {_files(plan.not_current)} not analyzed yet or outdated "
+                f"(changed, or analyzed with other rules). "
+                f"Run 'pdftriage analyze {_esc(str(path))}' first.[/]"
             )
         if not plan.renames:
             out.print("Nothing to rename.")
@@ -608,8 +653,7 @@ def untag(
     if undo == (path is not None):
         err.print("[red]Give a folder, or --undo (which takes no folder).[/]")
         raise typer.Exit(code=2)
-    db_path, db_source = resolve_db_path(db)
-    out.print(f"Database: {_esc(str(db_path))} [dim]({db_source})[/]")
+    db_path = _db_path(db, _load_settings())
     log = RenameLog(log_path(db_path))
     base = path
     if undo:
@@ -641,11 +685,98 @@ def untag(
 
 @config_app.command("show")
 def config_show() -> None:
-    """Show the effective settings and where they come from."""
-    _not_implemented("config show")
+    """Show the settings in effect and where each one comes from."""
+    path, path_source = resolve_config_path()
+    state = "" if path.is_file() else " [dim](not created yet: every setting is the default)[/]"
+    where = f" [dim]({CONFIG_ENV_VAR})[/]" if path_source == CONFIG_ENV_VAR else ""
+    out.print(f"Settings file: {_esc(str(path))}{where}{state}")
+    settings = _load_settings()
+    db_path, db_source = resolve_db_path(None, settings.db_path)
+    out.print(f"Database: {_esc(str(db_path))} [dim]({db_source})[/]")
+    out.print(f"Rename log: {_esc(str(log_path(db_path)))}")
+
+    defaults = Thresholds()
+    table = Table("threshold", "value", "default", "set in", title="Thresholds")
+    for name in THRESHOLD_RULES:
+        value, default = getattr(settings.thresholds, name), getattr(defaults, name)
+        custom = name in settings.custom
+        table.add_row(
+            name,
+            f"[bold]{value:g}[/]" if custom else f"{value:g}",
+            f"{default:g}",
+            "config.toml" if custom else "[dim]default[/]",
+        )
+    out.print(table)
+    out.print(
+        "[dim]Change one with 'pdftriage config set <name> <value>'; "
+        "go back to the default with 'pdftriage config unset <name>'.[/]"
+    )
+
+
+SettingArg = Annotated[
+    str, typer.Argument(help=f"{DB_KEY} or a threshold name (see 'pdftriage config show').")
+]
+
+
+def _config_key(key: str) -> str:
+    try:
+        return normalize_key(key)
+    except ConfigError as exc:
+        err.print(f"[red]{_esc(str(exc))}[/]")
+        raise typer.Exit(code=2) from exc
+
+
+def _after_change(key: str) -> None:
+    """What the change means, and a warning if the file still has a bad setting."""
+    if key == DB_KEY:
+        if os.environ.get(DB_ENV_VAR):
+            out.print(f"[yellow]${DB_ENV_VAR} is set, and it wins over {DB_KEY}.[/]")
+    else:
+        out.print(
+            "Results made with other thresholds count as outdated: the next 'pdftriage analyze' "
+            "analyzes those files again."
+        )
+    try:
+        load_settings()
+    except ConfigError as exc:
+        err.print(f"[yellow]The settings file still has a problem: {_esc(str(exc))}[/]")
 
 
 @config_app.command("set")
-def config_set(key: str, value: str) -> None:
-    """Change a setting in the config file."""
-    _not_implemented("config set")
+def config_set(
+    key: SettingArg,
+    value: Annotated[str, typer.Argument(help="New value. db_path: a file path.")],
+) -> None:
+    """Change a setting in the settings file (created if missing).
+
+    Thresholds: shares are numbers from 0 to 1 (0.5 or 0,5). The file is rewritten:
+    comments in it are not kept.
+    """
+    name = _config_key(key)
+    path, _ = resolve_config_path()
+    try:
+        parsed = parse_value(name, value)
+        set_value(path, name, parsed)
+    except ConfigError as exc:
+        err.print(f"[red]{_esc(str(exc))}[/]")
+        raise typer.Exit(code=2) from exc
+    shown = parsed if isinstance(parsed, str) else f"{parsed:g}"
+    out.print(f"Set {name} = {_esc(str(shown))} in {_esc(str(path))}")
+    _after_change(name)
+
+
+@config_app.command("unset")
+def config_unset(key: SettingArg) -> None:
+    """Remove a setting from the settings file, so its default applies again."""
+    name = _config_key(key)
+    path, _ = resolve_config_path()
+    try:
+        removed = unset_value(path, name)
+    except ConfigError as exc:
+        err.print(f"[red]{_esc(str(exc))}[/]")
+        raise typer.Exit(code=2) from exc
+    if not removed:
+        out.print(f"{name} is not in {_esc(str(path))}: it already has its default.")
+        return
+    out.print(f"Removed {name} from {_esc(str(path))}: the default applies.")
+    _after_change(name)

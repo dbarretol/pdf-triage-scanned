@@ -19,16 +19,17 @@ def default_db_path() -> Path:
     return Path(platformdirs.user_data_dir(APP_NAME, appauthor=False)) / DB_FILE_NAME
 
 
-def resolve_db_path(cli_value: Path | None) -> tuple[Path, str]:
-    """Effective database path and where it came from: ``--db`` > env var > default.
-
-    ``config.toml`` joins the chain in F5.
+def resolve_db_path(cli_value: Path | None, configured: Path | None = None) -> tuple[Path, str]:
+    """Effective database path and where it came from:
+    ``--db`` > env var > ``db_path`` in ``config.toml`` (``configured``) > default.
     """
     if cli_value is not None:
         return cli_value.expanduser().resolve(), "--db"
     env = os.environ.get(DB_ENV_VAR)
     if env:
         return Path(env).expanduser().resolve(), DB_ENV_VAR
+    if configured is not None:
+        return configured, "config.toml"
     return default_db_path(), "default"
 
 

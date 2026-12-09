@@ -12,6 +12,7 @@ import pytest
 
 from pdf_triage_scanned.batch import Outcome, analyze_file
 from pdf_triage_scanned.discover import FoundFile
+from pdf_triage_scanned.models import Thresholds
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 
@@ -41,11 +42,11 @@ def locked(path: Path) -> Iterator[None]:
         kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
-def misbehaving_analyzer(found: FoundFile, full: bool) -> Outcome:
+def misbehaving_analyzer(found: FoundFile, full: bool, th: Thresholds) -> Outcome:
     """Hangs on files named *hang*, kills its process on *crash*; normal otherwise."""
     name = Path(found.path).name
     if "hang" in name:
         time.sleep(120)
     if "crash" in name:
         os._exit(3)
-    return analyze_file(found, full)
+    return analyze_file(found, full, th)

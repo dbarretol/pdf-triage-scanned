@@ -13,6 +13,7 @@ from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 
 import pymupdf
+from pymupdf import mupdf
 
 from pdf_triage_scanned.models import (
     DocClass,
@@ -27,7 +28,7 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 # Bump when the classification rules change (code, not thresholds): cached results made by
 # other rules are then analyzed again. Threshold changes are caught by classifier_id().
-CLASSIFIER_VERSION = 4
+CLASSIFIER_VERSION = 5
 
 
 def classifier_id(th: Thresholds = DEFAULT_THRESHOLDS) -> str:
@@ -198,34 +199,82 @@ def image_coverage(
     return min(1.0, union_area(boxes) / page_area)
 
 
-def _opaque_covers(page: pymupdf.Page, min_share: float) -> list[tuple[int, pymupdf.Rect]]:
+def _key(box: Sequence[float]) -> Box:
+    """A box rounded for matching the same image across PyMuPDF calls."""
+    x0, y0, x1, y1 = (round(v, 1) for v in box[:4])
+    return (x0, y0, x1, y1)
+
+
+class _ImageAlphas(mupdf.FzDevice2):
+    """Records the opacity of each image the page draws, in drawing order."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.alphas: list[float] = []
+        self.use_virtual_fill_image()
+
+    def fill_image(self, arg_0, arg_2, arg_3, arg_4, arg_5) -> None:
+        self.alphas.append(arg_4)  # arguments: ctx, image, ctm, alpha, color params
+
+
+def _image_alphas(page: pymupdf.Page) -> list[float] | None:
+    """The opacity (0..1) of each image drawn on the page, in drawing order; None on failure.
+
+    ``get_bboxlog`` and ``get_image_info`` do not give it: a graphics state with a fill
+    opacity (``/ca``) makes an image translucent without a mask of its own.
+    """
+    dev = _ImageAlphas()
+    try:
+        mupdf.fz_run_page(page.this, dev, mupdf.FzMatrix(), mupdf.FzCookie())
+        mupdf.fz_close_device(dev)
+    except Exception:  # a damaged page: the caller treats it as unknown
+        return None
+    return dev.alphas
+
+
+def _opaque_covers(
+    page: pymupdf.Page,
+    min_share: float,
+    ignore: Collection[Box] = (),
+    alphas: Sequence[float] | None = None,
+) -> list[tuple[int, pymupdf.Rect]]:
     """Opaque images covering at least ``min_share`` of the page: (drawing order, rect).
 
     The order is the same sequence number ``get_texttrace`` gives each text span.
     Images with a transparency mask are left out: they do not hide what is under them.
+    So are images drawn where a box of ``ignore`` is (rounded with ``_key``) and, given
+    ``alphas`` (from ``_image_alphas``), images drawn with an opacity below 1.
     """
     page_area = abs(page.rect)
-    masked = {
-        tuple(round(v, 1) for v in info["bbox"])
-        for info in page.get_image_info()
-        if info.get("has-mask")
-    }
+    masked = {_key(info["bbox"]) for info in page.get_image_info() if info.get("has-mask")}
+    log = page.get_bboxlog()
+    if alphas is not None and len(alphas) != sum(kind == "fill-image" for kind, _ in log):
+        return []  # cannot tell which image is which: hide nothing
+    images = iter(alphas or ())
     covers: list[tuple[int, pymupdf.Rect]] = []
-    for seqno, (kind, box) in enumerate(page.get_bboxlog()):
-        if "image" not in kind or tuple(round(v, 1) for v in box) in masked:
+    for seqno, (kind, box) in enumerate(log):
+        if "image" not in kind:
+            continue
+        alpha = next(images, 1.0) if kind == "fill-image" else 1.0
+        if alpha < 1 or _key(box) in masked:
             continue
         rect = pymupdf.Rect(box) & page.rect
+        if _key(rect) in ignore:
+            continue
         if page_area > 0 and abs(rect) >= min_share * page_area:
             covers.append((seqno, rect))
     return covers
 
 
-def count_text(page: pymupdf.Page, cover_share: float | None = None) -> tuple[int, int]:
+def count_text(
+    page: pymupdf.Page, cover_share: float | None = None, ignore: Collection[Box] = ()
+) -> tuple[int, int]:
     """Non-whitespace characters on the page: (visible, invisible).
 
     With ``cover_share``, text drawn *before* an opaque image that covers that share of the
     page and lies under it is hidden by the image, so it counts as invisible. Some OCR tools
-    put their text layer there instead of using invisible text.
+    put their text layer there instead of using invisible text. Images at the boxes in
+    ``ignore`` (decoration repeated on several pages) and translucent images do not hide text.
     """
     visible = invisible = 0
     shown: list[tuple[int, pymupdf.Point, int]] = []  # visible spans: (seqno, center, chars)
@@ -239,13 +288,21 @@ def count_text(page: pymupdf.Page, cover_share: float | None = None) -> tuple[in
                 x0, y0, x1, y1 = span["bbox"]
                 shown.append((span["seqno"], pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2), n))
     if cover_share is not None and visible:
-        covers = _opaque_covers(page, cover_share)
-        if covers:
-            hidden = sum(
+
+        def hidden_by(covers: list[tuple[int, pymupdf.Rect]]) -> int:
+            return sum(
                 n
                 for seqno, center, n in shown
                 if any(seqno < order and center in rect for order, rect in covers)
             )
+
+        hidden = hidden_by(_opaque_covers(page, cover_share, ignore))
+        if hidden:  # confirm the images are opaque: that takes running the page once more
+            alphas = _image_alphas(page)
+            if alphas is None:
+                hidden = 0  # unknown opacity: keep the text visible
+            else:
+                hidden = hidden_by(_opaque_covers(page, cover_share, ignore, alphas))
             visible, invisible = visible - hidden, invisible + hidden
     return visible, invisible
 
@@ -263,15 +320,21 @@ def level1_page(
 
     Images in ``exclude`` (repeated on several pages: backgrounds, frames,
     blank fillers, logos) do not count as coverage: a scan never repeats an image.
-    Text hidden under a page-sized image counts as invisible (see ``count_text``).
-    ``text`` is a (visible, invisible) count already made for this page, to skip recounting:
-    the hidden text does not depend on ``exclude``.
+    Text hidden under a page-sized image counts as invisible (see ``count_text``); images in
+    ``exclude`` do not hide it either. ``text`` is a (visible, invisible) count already made
+    for this page, to skip recounting: pass it only if no image hid text in that count.
     """
+    if images is None:
+        images = drawn_images(page)
     coverage = image_coverage(page, images, exclude)
     if text is None:
         # Only a page-sized image can hide a page's worth of text: skip the extra pass otherwise.
         share = th.scan_coverage if coverage >= th.scan_coverage else None
-        text = count_text(page, share)
+        # Match excluded images by their box (get_bboxlog gives no xref), unless a kept image
+        # is drawn at the same box: then it may be the one hiding the text.
+        kept = {_key(b) for x, b in images if not (x and x in exclude)}
+        ignore = {_key(b) for x, b in images if x and x in exclude} - kept
+        text = count_text(page, share, ignore)
     visible, invisible = text
     total = visible + invisible
 
@@ -362,10 +425,13 @@ def _analyze_pages(
     repeated = {xref for xref, n in uses.items() if n >= _MIN_REPEATS}
     for pno, imgs in images.items():
         if any(x in repeated for x, _ in imgs):
-            first = results[pno]  # only the coverage changes: reuse its text count
+            first = results[pno]
+            # Reuse its text count unless the page was covered enough for an image to hide
+            # text: the hiding image may be the repeated one, which is decoration.
+            reuse = (first.image_coverage or 0) < th.scan_coverage
             results[pno] = level1_page(
                 doc[pno], level0[pno], th, images=imgs, exclude=repeated,
-                text=(first.visible_chars or 0, first.invisible_chars or 0),
+                text=(first.visible_chars or 0, first.invisible_chars or 0) if reuse else None,
             )  # fmt: skip
 
     pages = [

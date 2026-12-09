@@ -54,20 +54,61 @@ type Box = tuple[float, float, float, float]
 # --- Level 0 -----------------------------------------------------------------------------
 
 
-def level0_page(doc: pymupdf.Document, pno: int, th: Thresholds = DEFAULT_THRESHOLDS) -> Level0:
-    """Cheap verdict from the page's resource lists only (fonts and images)."""
+def _resources_ref(doc: pymupdf.Document, page_xref: int) -> str | None:
+    """The indirect object holding the page's /Resources, inherited ones included, or None
+    when the page has its own inline dictionary (nothing to share).
+    """
+    xref = page_xref
+    for _ in range(64):  # guard against cycles in a broken page tree
+        kind, value = doc.xref_get_key(xref, "Resources")
+        if kind == "xref":
+            return value
+        if kind != "null":
+            return None
+        kind, value = doc.xref_get_key(xref, "Parent")
+        if kind != "xref":
+            return None
+        xref = int(value.split()[0])
+    return None
+
+
+type Level0Memo = dict[tuple[str, float, float], Level0]
+
+
+def level0_page(
+    doc: pymupdf.Document,
+    pno: int,
+    th: Thresholds = DEFAULT_THRESHOLDS,
+    memo: Level0Memo | None = None,
+) -> Level0:
+    """Cheap verdict from the page's resource lists only (fonts and images).
+
+    Pages that share one resource dictionary (common with InDesign / Distiller: thousands of
+    fonts listed on every page) get the same verdict, so ``memo`` computes it only once.
+    """
+    page = doc[pno]
+    rect = page.rect
+    key = None
+    if memo is not None and (ref := _resources_ref(doc, page.xref)) is not None:
+        key = (ref, round(rect.width, 1), round(rect.height, 1))
+        if key in memo:
+            return memo[key]
+
     has_fonts = bool(doc.get_page_fonts(pno))
-    rect = doc[pno].rect
     page_pixels = (rect.width / 72 * th.scan_min_dpi) * (rect.height / 72 * th.scan_min_dpi)
     min_pixels = th.large_image_share * page_pixels
     # get_page_images entries: (xref, smask, width, height, ...)
     has_large_image = any(img[2] * img[3] >= min_pixels for img in doc.get_page_images(pno))
 
     if has_fonts and not has_large_image:
-        return Level0.TEXT
-    if has_large_image and not has_fonts:
-        return Level0.CANDIDATE
-    return Level0.DOUBTFUL
+        verdict = Level0.TEXT
+    elif has_large_image and not has_fonts:
+        verdict = Level0.CANDIDATE
+    else:
+        verdict = Level0.DOUBTFUL
+    if key is not None and memo is not None:
+        memo[key] = verdict
+    return verdict
 
 
 # --- Level 1 -----------------------------------------------------------------------------
@@ -182,7 +223,8 @@ def _analyze_pages(
     doc: pymupdf.Document, th: Thresholds, full: bool
 ) -> tuple[list[PageResult], bool]:
     """Classify every page. Returns (pages, escalated)."""
-    level0 = [level0_page(doc, pno, th) for pno in range(doc.page_count)]
+    memo: Level0Memo = {}
+    level0 = [level0_page(doc, pno, th, memo) for pno in range(doc.page_count)]
     results: dict[int, PageResult] = {}
 
     def detail(pno: int) -> PageResult:

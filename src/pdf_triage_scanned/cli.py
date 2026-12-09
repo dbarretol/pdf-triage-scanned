@@ -28,6 +28,7 @@ from pdf_triage_scanned.cache import Cache, CacheError
 from pdf_triage_scanned.discover import Discovery, discover
 from pdf_triage_scanned.models import DocClass, DocumentResult, PageKind
 from pdf_triage_scanned.paths import DB_ENV_VAR, default_db_path, resolve_db_path
+from pdf_triage_scanned.report import Status, build_report, pct, plan_prune, write_csv
 
 app = typer.Typer(
     name="pdftriage",
@@ -119,8 +120,12 @@ def _print_result(result: DocumentResult, show_pages: bool) -> None:
 
 class _RateColumn(ProgressColumn):
     def render(self, task: Task) -> Text:
-        speed = task.finished_speed or task.speed
-        return Text("-- files/s" if speed is None else f"{speed:.1f} files/s", style="cyan")
+        # Average over the whole run: Rich's own speed only looks at the last 30 s, so it is
+        # empty ("--") after one slow file.
+        elapsed = task.finished_time if task.finished else task.elapsed
+        if not elapsed or not task.completed:
+            return Text("-- files/s", style="cyan")
+        return Text(f"{task.completed / elapsed:.1f} files/s", style="cyan")
 
 
 def _progress(disable: bool = False) -> Progress:
@@ -155,7 +160,7 @@ def _print_summary(
     total_new, total_old = sum(stats.new.values()), sum(cached.values())
     table.add_row("[bold]all[/]", str(total_new), str(total_old), str(total_new + total_old))
     out.print(table)
-    out.print(f"Analyzed {total_new} files in {elapsed:.1f} s.")
+    out.print(f"Analyzed {_files(total_new)} in {elapsed:.1f} s.")
 
     if stats.errors:
         out.print(f"[red]Errors in this run ({len(stats.errors)}):[/]")
@@ -178,6 +183,43 @@ def _print_summary(
             out.print(f"  {escape(d)}")
 
 
+def _files(n: int) -> str:
+    return f"{n} file" if n == 1 else f"{n} files"
+
+
+DbOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--db",
+        dir_okay=False,
+        help=f"Results database. Default: ${DB_ENV_VAR}, else {default_db_path()}",
+    ),
+]
+RecursiveOption = Annotated[
+    bool, typer.Option("--recursive/--no-recursive", help="Include subfolders.")
+]
+
+
+def _open_cache(db: Path | None, *, create: bool = True) -> Cache:
+    """Open the results database, printing where it is. Exits on error."""
+    db_path, db_source = resolve_db_path(db)
+    out.print(f"Database: {escape(str(db_path))} [dim]({db_source})[/]")
+    if not create and not db_path.exists():
+        err.print("[yellow]No results yet: run 'pdftriage analyze <folder>' first.[/]")
+        raise typer.Exit(code=1)
+    try:
+        cache = Cache(db_path)
+    except (CacheError, sqlite3.Error, OSError) as exc:
+        err.print(f"[red]Cannot open the database: {escape(str(exc))}[/]")
+        raise typer.Exit(code=2) from exc
+    if cache.recreated_from is not None:
+        err.print(
+            f"[yellow]The database was made by another version of pdftriage (schema "
+            f"{escape(cache.recreated_from)}) and was recreated: files will be analyzed again.[/]"
+        )
+    return cache
+
+
 @app.command()
 def analyze(
     path: FolderArg,
@@ -187,17 +229,8 @@ def analyze(
     pages: Annotated[
         bool, typer.Option("--pages", help="Show the result of each page (single file only).")
     ] = False,
-    recursive: Annotated[
-        bool, typer.Option("--recursive/--no-recursive", help="Include subfolders.")
-    ] = True,
-    db: Annotated[
-        Path | None,
-        typer.Option(
-            "--db",
-            dir_okay=False,
-            help=f"Results database. Default: ${DB_ENV_VAR}, else {default_db_path()}",
-        ),
-    ] = None,
+    recursive: RecursiveOption = True,
+    db: DbOption = None,
     workers: Annotated[
         int | None,
         typer.Option("--workers", "-j", min=1, help="Parallel processes. Default: CPU cores."),
@@ -223,20 +256,7 @@ def analyze(
     Results are cached: only new or changed files are analyzed, so an interrupted run
     resumes when started again.
     """
-    db_path, db_source = resolve_db_path(db)
-    out.print(f"Database: {escape(str(db_path))} [dim]({db_source})[/]")
-    try:
-        cache = Cache(db_path)
-    except (CacheError, sqlite3.Error, OSError) as exc:
-        err.print(f"[red]Cannot open the database: {escape(str(exc))}[/]")
-        raise typer.Exit(code=2) from exc
-    if cache.recreated_from is not None:
-        err.print(
-            f"[yellow]The database was made by another version of pdftriage (schema "
-            f"{escape(cache.recreated_from)}) and was recreated: files will be analyzed again.[/]"
-        )
-
-    with cache:
+    with _open_cache(db) as cache:
         found = discover(path, recursive=recursive, include_cloud=include_cloud)
         fresh = set() if force else cache.fresh(found.files, full=full, retry_errors=retry_errors)
         todo = [f for f in found.files if f.path not in fresh]
@@ -284,9 +304,125 @@ def analyze(
 
 
 @app.command()
-def report(path: FolderArg) -> None:
-    """Show a summary of stored results, or export them to CSV."""
-    _not_implemented("report")
+def report(
+    path: FolderArg,
+    recursive: RecursiveOption = True,
+    db: DbOption = None,
+    csv_file: Annotated[
+        Path | None,
+        typer.Option("--csv", dir_okay=False, help="Also write one line per file to this CSV."),
+    ] = None,
+    delimiter: Annotated[
+        str,
+        typer.Option(
+            "--delimiter",
+            help="CSV field separator. ';' (Excel in Spanish) also writes decimals with a comma.",
+        ),
+    ] = ",",
+    list_classes: Annotated[
+        list[DocClass] | None,
+        typer.Option("--list", "-l", help="List the files of this class (repeat for more)."),
+    ] = None,
+) -> None:
+    """Summary of stored results for the files in a folder today. Never opens a PDF.
+
+    Files that are new, changed, or were analyzed with other rules are counted apart:
+    run 'analyze' to update them.
+    """
+    if len(delimiter) != 1:
+        err.print("[red]--delimiter must be a single character.[/]")
+        raise typer.Exit(code=2)
+    with _open_cache(db, create=False) as cache:
+        rep_ = build_report(cache, path, recursive=recursive)
+
+    current = rep_.current()
+    out.print(f"Found {_files(len(rep_.rows))} in {escape(str(path))}.")
+    table = Table("class", "files", "share", "pages", title="Report")
+    for cls in DocClass:
+        files = [c for c in current if c.doc_class is cls]
+        share = f"{len(files) / len(current):.0%}" if current else "-"
+        pages = sum(c.page_count for c in files)
+        table.add_row(f"[{_CLASS_STYLE[cls]}]{cls}[/]", str(len(files)), share, str(pages))
+    table.add_row(
+        "[bold]all[/]", str(len(current)), "100%" if current else "-",
+        str(sum(c.page_count for c in current)),
+    )  # fmt: skip
+    out.print(table)
+
+    pending = rep_.with_status(Status.NOT_ANALYZED)
+    outdated = rep_.with_status(Status.OUTDATED)
+    if pending or outdated:
+        out.print(
+            f"[yellow]Not in the report: {_files(len(pending))} not analyzed yet, "
+            f"{_files(len(outdated))} outdated (changed, or analyzed with other rules). "
+            f"Run 'pdftriage analyze {escape(str(path))}' to update.[/]"
+        )
+
+    errors = rep_.current(DocClass.ERR)
+    if errors and DocClass.ERR not in (list_classes or []):
+        out.print(f"[red]Errors ({len(errors)}):[/]")
+        for c in errors[:_MAX_LISTED]:
+            out.print(f"  {escape(c.path)}: {escape(c.error or '')}")
+        if len(errors) > _MAX_LISTED:
+            out.print(f"  ... and {len(errors) - _MAX_LISTED} more (see --csv)")
+
+    for cls in dict.fromkeys(list_classes or []):
+        files = rep_.current(cls)
+        out.print(f"[{_CLASS_STYLE[cls]}]{cls} files ({len(files)}):[/]")
+        for c in files:
+            if cls is DocClass.ERR:
+                detail = c.error or ""
+            else:
+                scanned, ocr = pct(c.scanned_pages, c), pct(c.ocr_pages, c)
+                detail = f"{c.page_count} pages, scanned {scanned or 0:g}%, ocr {ocr or 0:g}%"
+            out.print(f"  {escape(c.path)}  [dim]{escape(detail)}[/]")
+
+    if rep_.discovery.unreadable_dirs:
+        out.print(f"[yellow]Could not read {len(rep_.discovery.unreadable_dirs)} folders.[/]")
+    if csv_file is not None:
+        try:
+            n = write_csv(rep_, csv_file, delimiter)
+        except OSError as exc:
+            err.print(f"[red]Cannot write {escape(str(csv_file))}: {escape(str(exc))}[/]")
+            raise typer.Exit(code=2) from exc
+        out.print(f"Wrote {_files(n)} to {escape(str(csv_file))}.")
+
+
+@app.command()
+def prune(
+    path: Annotated[
+        Path | None,
+        typer.Argument(help="Only results under this folder (it may no longer exist)."),
+    ] = None,
+    db: DbOption = None,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Delete the rows. Without it, only shows them.")
+    ] = False,
+) -> None:
+    """Remove stored results of files that no longer exist (deleted or moved).
+
+    Results on a drive or network share that is not available now are kept.
+    """
+    with _open_cache(db, create=False) as cache:
+        plan = plan_prune(cache.paths(), path)
+        if plan.unreachable:
+            out.print(
+                f"[yellow]Kept {_files(len(plan.unreachable))} on drives or shares that are "
+                "not available now.[/]"
+            )
+        if not plan.stale:
+            out.print("Nothing to prune.")
+            return
+        out.print(f"{_files(len(plan.stale))} no longer exist:")
+        for p in plan.stale[:_MAX_LISTED]:
+            out.print(f"  {escape(p)}")
+        if len(plan.stale) > _MAX_LISTED:
+            out.print(f"  ... and {len(plan.stale) - _MAX_LISTED} more")
+        if not apply:
+            out.print("[yellow]Preview only: run again with --apply to delete these results.[/]")
+            return
+        deleted = cache.delete(plan.stale)
+        out.print(f"Deleted {_files(deleted)} from the database.")
 
 
 @app.command()

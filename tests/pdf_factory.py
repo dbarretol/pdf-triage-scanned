@@ -1,0 +1,143 @@
+"""Generate small synthetic PDFs that cover each classification case.
+
+Used by the test suite; can also be run directly to inspect the files:
+
+    uv run python -m tests.pdf_factory <output-folder>
+"""
+
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pymupdf
+
+PAGE_W, PAGE_H = 595, 842  # A4 in points
+SAMPLE_TEXT = (
+    "The quick brown fox jumps over the lazy dog. "
+    "Pack my box with five dozen liquor jugs. 0123456789"
+)
+
+
+def _write_text(page: pymupdf.Page, render_mode: int = 0) -> None:
+    """Write several lines of text; render_mode=3 makes it invisible (like an OCR layer)."""
+    y = 72.0
+    for i in range(30):
+        page.insert_text((72, y), f"{i:02d} {SAMPLE_TEXT}", fontsize=10, render_mode=render_mode)
+        y += 22
+
+
+def _page_image() -> pymupdf.Pixmap:
+    """A grayscale raster of a text page: what a scanner would produce."""
+    src = pymupdf.open()
+    _write_text(src.new_page(width=PAGE_W, height=PAGE_H))
+    pix = src[0].get_pixmap(dpi=100, colorspace=pymupdf.csGRAY)
+    src.close()
+    return pix
+
+
+def _add_text_page(doc: pymupdf.Document) -> None:
+    _write_text(doc.new_page(width=PAGE_W, height=PAGE_H))
+
+
+def _add_scanned_page(doc: pymupdf.Document, pix: pymupdf.Pixmap, ocr: bool = False) -> None:
+    page = doc.new_page(width=PAGE_W, height=PAGE_H)
+    page.insert_image(page.rect, pixmap=pix)
+    if ocr:
+        _write_text(page, render_mode=3)
+
+
+def make_text(path: Path, pages: int = 5) -> None:
+    doc = pymupdf.open()
+    for _ in range(pages):
+        _add_text_page(doc)
+    doc.save(path)
+
+
+def make_scanned(path: Path, pages: int = 5) -> None:
+    doc, pix = pymupdf.open(), _page_image()
+    for _ in range(pages):
+        _add_scanned_page(doc, pix)
+    doc.save(path, deflate=True)
+
+
+def make_ocr(path: Path, pages: int = 5) -> None:
+    doc, pix = pymupdf.open(), _page_image()
+    for _ in range(pages):
+        _add_scanned_page(doc, pix, ocr=True)
+    doc.save(path, deflate=True)
+
+
+def make_mixed(path: Path) -> None:
+    """10 pages: 6 text, 4 scanned (pages 2, 3, 7, 8)."""
+    doc, pix = pymupdf.open(), _page_image()
+    for i in range(10):
+        if i in (2, 3, 7, 8):
+            _add_scanned_page(doc, pix)
+        else:
+            _add_text_page(doc)
+    doc.save(path, deflate=True)
+
+
+def make_mostly_text(path: Path) -> None:
+    """40 text pages with a single scanned page (index 23): the sampling trap."""
+    doc, pix = pymupdf.open(), _page_image()
+    for i in range(40):
+        if i == 23:
+            _add_scanned_page(doc, pix)
+        else:
+            _add_text_page(doc)
+    doc.save(path, deflate=True)
+
+
+def make_empty(path: Path) -> None:
+    doc = pymupdf.open()
+    doc.new_page(width=PAGE_W, height=PAGE_H)
+    doc.save(path)
+
+
+def make_corrupt(path: Path) -> None:
+    path.write_bytes(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R\nthis is not a pdf")
+
+
+ENCRYPTED_PASSWORD = "secret"
+
+
+def make_encrypted(path: Path) -> None:
+    doc = pymupdf.open()
+    _add_text_page(doc)
+    doc.save(
+        path,
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        user_pw=ENCRYPTED_PASSWORD,
+        owner_pw=ENCRYPTED_PASSWORD + "-owner",
+    )
+
+
+BUILDERS: dict[str, Callable[[Path], None]] = {
+    "text": make_text,
+    "scanned": make_scanned,
+    "ocr": make_ocr,
+    "mixed": make_mixed,
+    "mostly_text": make_mostly_text,
+    "empty": make_empty,
+    "corrupt": make_corrupt,
+    "encrypted": make_encrypted,
+}
+
+
+def build_all(folder: Path) -> dict[str, Path]:
+    """Create every sample PDF in ``folder`` and return {case name: path}."""
+    folder.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, Path] = {}
+    for name, builder in BUILDERS.items():
+        path = folder / f"{name}.pdf"
+        builder(path)
+        paths[name] = path
+    return paths
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: python -m tests.pdf_factory <output-folder>")
+    for name, p in build_all(Path(sys.argv[1])).items():
+        print(f"{name:12} {p}")

@@ -1,0 +1,264 @@
+"""Classify one PDF: level 0 resource sweep, level 1 detailed checks, escalation, aggregation.
+
+See the README for the classes. Pages are never rendered and no OCR is done.
+"""
+
+import itertools
+import re
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+import pymupdf
+
+from pdf_triage_scanned.models import (
+    DocClass,
+    DocumentResult,
+    Level0,
+    PageKind,
+    PageResult,
+    Thresholds,
+)
+
+DEFAULT_THRESHOLDS = Thresholds()
+
+# Scanner and OCR software that often shows up in the Producer / Creator metadata.
+_SCAN_SOFTWARE = re.compile(
+    r"abbyy|finereader|omnipage|tesseract|ocrmypdf|paper capture|clearscan|readiris|"
+    r"paperport|naps2|kofax|capture perfect|imagerunner|xerox|ricoh|konica|kyocera|"
+    r"\bcanon\b|\bbrother\b|scan",  # "scan" covers ScanSnap, Epson Scan, HP Scan, scanner...
+    re.IGNORECASE,
+)
+
+# Text render mode 3 = neither fill nor stroke: the classic invisible OCR layer.
+_INVISIBLE_RENDER_MODE = 3
+# Above this many images on one page, only the largest are used for the coverage union.
+_MAX_IMAGES_FOR_COVERAGE = 200
+
+type Box = tuple[float, float, float, float]
+
+
+# --- Level 0 -----------------------------------------------------------------------------
+
+
+def level0_page(doc: pymupdf.Document, pno: int, th: Thresholds = DEFAULT_THRESHOLDS) -> Level0:
+    """Cheap verdict from the page's resource lists only (fonts and images)."""
+    has_fonts = bool(doc.get_page_fonts(pno))
+    rect = doc[pno].rect
+    page_pixels = (rect.width / 72 * th.scan_min_dpi) * (rect.height / 72 * th.scan_min_dpi)
+    min_pixels = th.large_image_share * page_pixels
+    # get_page_images entries: (xref, smask, width, height, ...)
+    has_large_image = any(img[2] * img[3] >= min_pixels for img in doc.get_page_images(pno))
+
+    if has_fonts and not has_large_image:
+        return Level0.TEXT
+    if has_large_image and not has_fonts:
+        return Level0.CANDIDATE
+    return Level0.DOUBTFUL
+
+
+# --- Level 1 -----------------------------------------------------------------------------
+
+
+def _clip(box: Sequence[float], page: Box) -> Box | None:
+    x0, y0 = max(box[0], page[0]), max(box[1], page[1])
+    x1, y1 = min(box[2], page[2]), min(box[3], page[3])
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def union_area(boxes: Iterable[Box]) -> float:
+    """Exact area of the union of axis-aligned rectangles (coordinate compression)."""
+    rects = list(boxes)
+    if not rects:
+        return 0.0
+    xs = sorted({x for r in rects for x in (r[0], r[2])})
+    area = 0.0
+    for left, right in itertools.pairwise(xs):
+        spans = sorted((r[1], r[3]) for r in rects if r[0] <= left and r[2] >= right)
+        covered, cur_start, cur_end = 0.0, None, None
+        for y0, y1 in spans:
+            if cur_end is None or y0 > cur_end:
+                if cur_end is not None and cur_start is not None:
+                    covered += cur_end - cur_start
+                cur_start, cur_end = y0, y1
+            else:
+                cur_end = max(cur_end, y1)
+        if cur_end is not None and cur_start is not None:
+            covered += cur_end - cur_start
+        area += covered * (right - left)
+    return area
+
+
+def image_coverage(page: pymupdf.Page) -> float:
+    """Share of the page area (0..1) covered by images, as actually drawn."""
+    rect = page.rect
+    page_box: Box = (rect.x0, rect.y0, rect.x1, rect.y1)
+    page_area = rect.width * rect.height
+    if page_area <= 0:
+        return 0.0
+    boxes = [b for info in page.get_image_info() if (b := _clip(info["bbox"], page_box))]
+    if len(boxes) > _MAX_IMAGES_FOR_COVERAGE:
+        boxes.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
+        boxes = boxes[:_MAX_IMAGES_FOR_COVERAGE]
+    return min(1.0, union_area(boxes) / page_area)
+
+
+def count_text(page: pymupdf.Page) -> tuple[int, int]:
+    """Non-whitespace characters on the page: (visible, invisible)."""
+    visible = invisible = 0
+    for span in page.get_texttrace():
+        n = sum(1 for ch in span["chars"] if ch[0] >= 0 and not chr(ch[0]).isspace())
+        if span["type"] == _INVISIBLE_RENDER_MODE or span.get("opacity", 1.0) == 0:
+            invisible += n
+        else:
+            visible += n
+    return visible, invisible
+
+
+def level1_page(
+    page: pymupdf.Page, level0: Level0, th: Thresholds = DEFAULT_THRESHOLDS
+) -> PageResult:
+    """Detailed verdict: real image coverage and amount of (in)visible text."""
+    coverage = image_coverage(page)
+    visible, invisible = count_text(page)
+    total = visible + invisible
+
+    if total < th.min_text_chars:
+        kind = PageKind.SCANNED if coverage >= th.image_only_coverage else PageKind.EMPTY
+    elif coverage >= th.scan_coverage:
+        # Text over a page-sized image: an OCR layer if mostly invisible. Visible text over a
+        # full-page background is treated as native text.
+        kind = PageKind.OCR if invisible >= visible else PageKind.TEXT
+    elif invisible > visible:
+        kind = PageKind.OCR
+    else:
+        kind = PageKind.TEXT
+
+    return PageResult(
+        number=page.number if page.number is not None else -1,
+        level0=level0,
+        kind=kind,
+        analyzed=True,
+        image_coverage=coverage,
+        visible_chars=visible,
+        invisible_chars=invisible,
+    )
+
+
+# --- Sampling and escalation -------------------------------------------------------------
+
+
+def control_sample(pages: Sequence[int], size: int) -> list[int]:
+    """Up to ``size`` page numbers spread evenly over ``pages`` (deterministic)."""
+    n = len(pages)
+    if size <= 0 or n == 0:
+        return []
+    if n <= size:
+        return list(pages)
+    return [pages[int((i + 0.5) * n / size)] for i in range(size)]
+
+
+def _analyze_pages(
+    doc: pymupdf.Document, th: Thresholds, full: bool
+) -> tuple[list[PageResult], bool]:
+    """Classify every page. Returns (pages, escalated)."""
+    level0 = [level0_page(doc, pno, th) for pno in range(doc.page_count)]
+    results: dict[int, PageResult] = {}
+
+    def detail(pno: int) -> PageResult:
+        if pno not in results:
+            results[pno] = level1_page(doc[pno], level0[pno], th)
+        return results[pno]
+
+    escalated = False
+    if full:
+        to_check: list[int] = list(range(doc.page_count))
+    else:
+        text_pages = [pno for pno, v in enumerate(level0) if v is Level0.TEXT]
+        sample = control_sample(text_pages, th.control_sample)
+        for pno in sample:
+            if detail(pno).kind in (PageKind.SCANNED, PageKind.OCR):
+                escalated = True  # level 0 is unreliable for this file
+        if escalated:
+            to_check = list(range(doc.page_count))
+        else:
+            to_check = [pno for pno, v in enumerate(level0) if v is not Level0.TEXT]
+
+    for pno in to_check:
+        detail(pno)
+
+    pages = [
+        results.get(pno) or PageResult(number=pno, level0=v, kind=PageKind.TEXT)
+        for pno, v in enumerate(level0)
+    ]
+    return pages, escalated
+
+
+# --- Document ----------------------------------------------------------------------------
+
+
+def aggregate(pages: Sequence[PageResult], th: Thresholds = DEFAULT_THRESHOLDS) -> DocClass | None:
+    """Document class from page kinds. ``None`` if no page has content."""
+    text = sum(1 for p in pages if p.kind is PageKind.TEXT)
+    ocr = sum(1 for p in pages if p.kind is PageKind.OCR)
+    scanned = sum(1 for p in pages if p.kind is PageKind.SCANNED)
+    counted = text + ocr + scanned
+    if counted == 0:
+        return None
+    if text / counted >= th.pure_class:
+        return DocClass.TXT
+    image = ocr + scanned
+    if image / counted >= th.pure_class:
+        return DocClass.OCR if ocr / image >= th.ocr_share else DocClass.SCN
+    return DocClass.MIX
+
+
+def scan_hint(*fields: str) -> str | None:
+    """The Producer / Creator value that names scanner or OCR software, if any."""
+    for value in fields:
+        if value and _SCAN_SOFTWARE.search(value):
+            return value
+    return None
+
+
+def classify(
+    path: Path, *, full: bool = False, th: Thresholds = DEFAULT_THRESHOLDS
+) -> DocumentResult:
+    """Classify one PDF file. Never raises for bad files: they come back as ``ERR``."""
+    result = DocumentResult(path=path, doc_class=DocClass.ERR, full=full)
+    try:
+        doc = pymupdf.open(path)
+    except Exception as exc:
+        result.error = f"cannot open: {exc}"
+        return result
+
+    with doc:
+        try:
+            if not doc.is_pdf:
+                result.error = "not a PDF"
+                return result
+            if doc.needs_pass:
+                result.error = "encrypted (password required)"
+                return result
+            result.page_count = doc.page_count
+            if doc.page_count == 0:
+                result.error = "no pages (corrupt or empty file)"
+                return result
+
+            meta = doc.metadata or {}
+            result.producer = (meta.get("producer") or "").strip()
+            result.creator = (meta.get("creator") or "").strip()
+            result.scan_hint = scan_hint(result.producer, result.creator)
+
+            result.pages, result.escalated = _analyze_pages(doc, th, full)
+        except Exception as exc:
+            result.error = f"unreadable: {exc}"
+            return result
+
+    doc_class = aggregate(result.pages, th)
+    if doc_class is None:
+        result.error = "no text or images on any page"
+        return result
+    result.doc_class = doc_class
+    return result

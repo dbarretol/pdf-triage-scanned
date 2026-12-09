@@ -1,6 +1,8 @@
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ from typer.testing import CliRunner, Result
 from pdf_triage_scanned import __version__, cli
 from pdf_triage_scanned.batch import Outcome
 from pdf_triage_scanned.cli import app
+from tests.win_helpers import set_offline, windows_only
 
 runner = CliRunner()
 
@@ -175,12 +178,45 @@ def test_report_after_analyze(library: Path, tmp_path: Path) -> None:
     assert len(lines) == 16
 
 
+@windows_only
+def test_report_counts_cloud_files_apart(library: Path) -> None:
+    _analyze(str(library))
+    cloud = library / "cloud.pdf"
+    shutil.copy(library / "text.pdf", cloud)
+    set_offline(cloud)
+    result = runner.invoke(app, ["report", str(library)])
+    assert result.exit_code == 0, result.output
+    assert "not analyzed yet" not in result.stdout  # analyze alone would skip it again
+    assert "1 file online-only (cloud), not analyzed" in result.stdout
+    assert "analyze --include-cloud" in result.stdout
+
+
+def test_redirected_output_takes_any_name(tmp_path: Path, sample_pdfs: dict[str, Path]) -> None:
+    """Output to a pipe or file is UTF-8: names outside cp1252 must not crash the command.
+
+    CliRunner cannot catch this: it needs the real entry point and a real pipe.
+    """
+    folder = tmp_path / "Ωmega"
+    folder.mkdir()
+    pdf = folder / "Ωmega 数学 Estadística.pdf"
+    shutil.copy(sample_pdfs["text"], pdf)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    env["PDFTRIAGE_DB"] = str(tmp_path / "pipe.db")
+    for args in (["analyze", str(pdf)], ["report", str(folder), "-l", "TXT"]):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pdf_triage_scanned", *args],
+            capture_output=True, env=env, timeout=120, check=False,
+        )  # fmt: skip
+        assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+        assert "Ωmega 数学 Estadística.pdf" in proc.stdout.decode("utf-8")
+
+
 def test_prune_preview_then_apply(library: Path) -> None:
     _analyze(str(library))
     (library / "sub" / "more.pdf").unlink()
     result = runner.invoke(app, ["prune"])
     assert result.exit_code == 0, result.output
-    assert "1 file no longer exist" in result.stdout
+    assert "1 file no longer exists:" in result.stdout
     assert "Preview only" in result.stdout
 
     result = runner.invoke(app, ["prune", str(library / "elsewhere")])

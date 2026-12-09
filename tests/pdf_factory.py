@@ -113,6 +113,32 @@ def make_hidden_scans(path: Path) -> None:
     doc.save(path, deflate=True)
 
 
+STAMP_TEXT = (
+    "Downloaded from a digital library on behalf of the reader. Use of this content is "
+    "subject to the terms and conditions of the provider."
+)
+
+
+def make_stamped_scans(path: Path) -> None:
+    """10 scans without OCR, each with a short visible footer stamped on top (JSTOR, library)."""
+    doc, pix = pymupdf.open(), _page_image()
+    for i in range(10):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        page.insert_image(page.rect, pixmap=pix)
+        page.insert_text((40, PAGE_H - 20), f"{STAMP_TEXT} Page {i + 1}.", fontsize=6)
+    doc.save(path, deflate=True)
+
+
+def make_text_on_background(path: Path) -> None:
+    """5 native text pages drawn over a full-page background image (letterhead, slide)."""
+    doc, pix = pymupdf.open(), _page_image()
+    for _ in range(5):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        page.insert_image(page.rect, pixmap=pix)
+        _write_text(page)
+    doc.save(path, deflate=True)
+
+
 def make_empty(path: Path) -> None:
     doc = pymupdf.open()
     doc.new_page(width=PAGE_W, height=PAGE_H)
@@ -144,6 +170,8 @@ BUILDERS: dict[str, Callable[[Path], None]] = {
     "mixed": make_mixed,
     "mostly_text": make_mostly_text,
     "hidden_scans": make_hidden_scans,
+    "stamped_scans": make_stamped_scans,
+    "text_on_background": make_text_on_background,
     "empty": make_empty,
     "corrupt": make_corrupt,
     "encrypted": make_encrypted,

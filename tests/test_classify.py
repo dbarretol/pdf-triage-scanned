@@ -23,6 +23,8 @@ EXPECTED = {
     "mixed": DocClass.MIX,
     "mostly_text": DocClass.TXT,  # 39/40 text pages: above the 95 % pure-class threshold
     "hidden_scans": DocClass.MIX,
+    "stamped_scans": DocClass.SCN,  # visible footer over each scan: still not searchable
+    "text_on_background": DocClass.TXT,
     "empty": DocClass.ERR,
     "corrupt": DocClass.ERR,
     "encrypted": DocClass.ERR,

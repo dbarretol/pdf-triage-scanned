@@ -48,6 +48,7 @@ modification time) are analyzed again: an interrupted run continues where it sto
 - **Speed and safety:** one process per CPU core (`-j` to change). A file that takes longer than
   `--timeout` seconds (default 300) or crashes the PDF library is marked `[ERR]` and the run goes on.
 - **Re-checking:** `--force` analyzes everything again; `--retry-errors` only the `[ERR]` files.
+  Results made by an older version of the rules or other thresholds are redone automatically.
 - **Windows:** long paths (over 260 characters) work. Files locked by another program are
   skipped and retried on the next run. OneDrive online-only files are skipped so they are not
   downloaded; `--include-cloud` analyzes them too.
@@ -55,7 +56,7 @@ modification time) are analyzed again: an interrupted run continues where it sto
 ### How it decides
 
 1. **Level 0** – every page: reads only the page's font and image lists.
-2. **Level 1** – pages that look scanned or doubtful, plus a control sample of ~10 "text" pages: measures real image coverage and visible / invisible (OCR) text.
+2. **Level 1** – pages that look scanned or doubtful, plus a control sample of ~10 "text" pages: measures real image coverage and visible / invisible (OCR) text. A page covered by an image needs a page's worth of visible text (300 characters) to count as text: a stamp, footer or page number over a scan does not make it searchable.
 3. **Escalation** – if the control sample contradicts level 0, every page gets level 1.
 4. **Document class** – ≥ 95 % of non-empty pages of one kind gives a pure class; otherwise `[MIX]`.
 

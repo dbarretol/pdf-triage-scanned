@@ -25,6 +25,7 @@ EXPECTED = {
     "hidden_scans": DocClass.MIX,
     "stamped_scans": DocClass.SCN,  # visible footer over each scan: still not searchable
     "text_on_background": DocClass.TXT,
+    "blank_fillers": DocClass.TXT,  # repeated gray filler = decoration: empty, not scanned
     "empty": DocClass.ERR,
     "corrupt": DocClass.ERR,
     "encrypted": DocClass.ERR,
@@ -215,7 +216,9 @@ def _pages(**counts: int) -> list[PageResult]:
         ({"scanned": 100}, DocClass.SCN),
         ({"ocr": 100}, DocClass.OCR),
         ({"ocr": 90, "scanned": 10}, DocClass.OCR),
-        ({"ocr": 80, "scanned": 20}, DocClass.SCN),
+        ({"ocr": 80, "scanned": 20}, DocClass.OCR),  # covers, blank and picture pages
+        ({"ocr": 50, "scanned": 50}, DocClass.OCR),
+        ({"ocr": 40, "scanned": 60}, DocClass.SCN),
         ({"text": 50, "ocr": 50}, DocClass.MIX),
         ({"text": 10, "empty": 90}, DocClass.TXT),
         ({"empty": 3}, None),

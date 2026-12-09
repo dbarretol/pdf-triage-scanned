@@ -26,12 +26,22 @@ def _write_text(page: pymupdf.Page, render_mode: int = 0) -> None:
         y += 22
 
 
-def _page_image() -> pymupdf.Pixmap:
-    """A grayscale raster of a text page: what a scanner would produce."""
+def _page_image(serial: int = 0, dpi: int = 100) -> pymupdf.Pixmap:
+    """A grayscale raster of a text page: what a scanner would produce.
+
+    ``serial`` is printed on it, so every scanned page gets its own image, as in a real scan
+    (identical images are stored once and would look like decoration repeated on pages).
+    """
     src = pymupdf.open()
-    _write_text(src.new_page(width=PAGE_W, height=PAGE_H))
-    pix = src[0].get_pixmap(dpi=100, colorspace=pymupdf.csGRAY)
+    page = src.new_page(width=PAGE_W, height=PAGE_H)
+    _write_text(page)
+    page.insert_text((PAGE_W - 120, PAGE_H - 40), f"scan {serial}", fontsize=14)
+    pix = src[0].get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
     src.close()
+    # Scanner noise: a few dark pixels depending on ``serial``, so even tiny low-resolution
+    # scans differ in content and compressed size, like real ones.
+    for k in range(2 * serial + 1):
+        pix.set_pixel((7 * k + serial) % pix.width, (13 * k + 3 * serial) % pix.height, (0,))
     return pix
 
 
@@ -39,9 +49,9 @@ def _add_text_page(doc: pymupdf.Document) -> None:
     _write_text(doc.new_page(width=PAGE_W, height=PAGE_H))
 
 
-def _add_scanned_page(doc: pymupdf.Document, pix: pymupdf.Pixmap, ocr: bool = False) -> None:
+def _add_scanned_page(doc: pymupdf.Document, ocr: bool = False) -> None:
     page = doc.new_page(width=PAGE_W, height=PAGE_H)
-    page.insert_image(page.rect, pixmap=pix)
+    page.insert_image(page.rect, pixmap=_page_image(doc.page_count))
     if ocr:
         _write_text(page, render_mode=3)
 
@@ -54,25 +64,25 @@ def make_text(path: Path, pages: int = 5) -> None:
 
 
 def make_scanned(path: Path, pages: int = 5) -> None:
-    doc, pix = pymupdf.open(), _page_image()
+    doc = pymupdf.open()
     for _ in range(pages):
-        _add_scanned_page(doc, pix)
+        _add_scanned_page(doc)
     doc.save(path, deflate=True)
 
 
 def make_ocr(path: Path, pages: int = 5) -> None:
-    doc, pix = pymupdf.open(), _page_image()
+    doc = pymupdf.open()
     for _ in range(pages):
-        _add_scanned_page(doc, pix, ocr=True)
+        _add_scanned_page(doc, ocr=True)
     doc.save(path, deflate=True)
 
 
 def make_mixed(path: Path) -> None:
     """10 pages: 6 text, 4 scanned (pages 2, 3, 7, 8)."""
-    doc, pix = pymupdf.open(), _page_image()
+    doc = pymupdf.open()
     for i in range(10):
         if i in (2, 3, 7, 8):
-            _add_scanned_page(doc, pix)
+            _add_scanned_page(doc)
         else:
             _add_text_page(doc)
     doc.save(path, deflate=True)
@@ -80,10 +90,10 @@ def make_mixed(path: Path) -> None:
 
 def make_mostly_text(path: Path) -> None:
     """40 text pages with a single scanned page (index 23): the sampling trap."""
-    doc, pix = pymupdf.open(), _page_image()
+    doc = pymupdf.open()
     for i in range(40):
         if i == 23:
-            _add_scanned_page(doc, pix)
+            _add_scanned_page(doc)
         else:
             _add_text_page(doc)
     doc.save(path, deflate=True)
@@ -99,14 +109,10 @@ def make_hidden_scans(path: Path) -> None:
     sample and escalation can find them.
     """
     doc = pymupdf.open()
-    src = pymupdf.open()
-    _write_text(src.new_page(width=PAGE_W, height=PAGE_H))
-    lowres = src[0].get_pixmap(dpi=10, colorspace=pymupdf.csGRAY)
-    src.close()
     for i in range(20):
         if i in HIDDEN_SCAN_PAGES:
             page = doc.new_page(width=PAGE_W, height=PAGE_H)
-            page.insert_image(page.rect, pixmap=lowres)
+            page.insert_image(page.rect, pixmap=_page_image(i, dpi=25))
             page.insert_text((PAGE_W / 2, PAGE_H - 30), str(i + 1), fontsize=9)
         else:
             _add_text_page(doc)
@@ -121,21 +127,43 @@ STAMP_TEXT = (
 
 def make_stamped_scans(path: Path) -> None:
     """10 scans without OCR, each with a short visible footer stamped on top (JSTOR, library)."""
-    doc, pix = pymupdf.open(), _page_image()
+    doc = pymupdf.open()
     for i in range(10):
         page = doc.new_page(width=PAGE_W, height=PAGE_H)
-        page.insert_image(page.rect, pixmap=pix)
+        page.insert_image(page.rect, pixmap=_page_image(i))
         page.insert_text((40, PAGE_H - 20), f"{STAMP_TEXT} Page {i + 1}.", fontsize=6)
     doc.save(path, deflate=True)
 
 
 def make_text_on_background(path: Path) -> None:
-    """5 native text pages drawn over a full-page background image (letterhead, slide)."""
-    doc, pix = pymupdf.open(), _page_image()
-    for _ in range(5):
+    """5 native text pages, each over its own full-page background image (slide photos)."""
+    doc = pymupdf.open()
+    for i in range(5):
         page = doc.new_page(width=PAGE_W, height=PAGE_H)
-        page.insert_image(page.rect, pixmap=pix)
+        page.insert_image(page.rect, pixmap=_page_image(i))
         _write_text(page)
+    doc.save(path, deflate=True)
+
+
+BLANK_FILLER_PAGES = [3, 7, 11, 15]
+
+
+def make_blank_fillers(path: Path) -> None:
+    """20 native text pages; 4 of them are one gray image repeated as a blank filler.
+
+    Seen in real books (InDesign exports): the filler is drawn on several pages, so it is
+    decoration, and those pages are empty, not scanned.
+    """
+    doc = pymupdf.open()
+    gray = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, PAGE_W, PAGE_H), False)
+    gray.clear_with(220)
+    for i in range(20):
+        if i in BLANK_FILLER_PAGES:
+            doc.new_page(width=PAGE_W, height=PAGE_H).insert_image(
+                pymupdf.Rect(0, 0, PAGE_W, PAGE_H), pixmap=gray
+            )
+        else:
+            _add_text_page(doc)
     doc.save(path, deflate=True)
 
 
@@ -172,6 +200,7 @@ BUILDERS: dict[str, Callable[[Path], None]] = {
     "hidden_scans": make_hidden_scans,
     "stamped_scans": make_stamped_scans,
     "text_on_background": make_text_on_background,
+    "blank_fillers": make_blank_fillers,
     "empty": make_empty,
     "corrupt": make_corrupt,
     "encrypted": make_encrypted,

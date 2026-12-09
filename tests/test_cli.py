@@ -58,7 +58,7 @@ def test_analyze_error_file(sample_pdfs: dict[str, Path]) -> None:
 
 @pytest.fixture
 def library(tmp_path: Path, sample_pdfs: dict[str, Path]) -> Path:
-    """The samples, plus a subfolder with two more files: 13 PDFs."""
+    """The samples, plus a subfolder with two more files: 14 PDFs."""
     root = tmp_path / "library"
     (root / "sub").mkdir(parents=True)
     for path in sample_pdfs.values():
@@ -77,7 +77,7 @@ def _analyze(*args: str) -> Result:
 def test_analyze_folder(library: Path, isolated_db: Path) -> None:
     result = _analyze(str(library))
     assert f"Database: {isolated_db}" in result.stdout
-    assert "Found 13 PDF files: 13 to analyze, 0 already cached." in result.stdout
+    assert "Found 14 PDF files: 14 to analyze, 0 already cached." in result.stdout
     assert "Summary" in result.stdout
     assert "Errors in this run (3)" in result.stdout
     assert isolated_db.exists()
@@ -86,21 +86,21 @@ def test_analyze_folder(library: Path, isolated_db: Path) -> None:
 def test_second_run_uses_the_cache(library: Path) -> None:
     _analyze(str(library))
     result = _analyze(str(library))
-    assert "13 PDF files: 0 to analyze, 13 already cached." in result.stdout
+    assert "14 PDF files: 0 to analyze, 14 already cached." in result.stdout
 
     # a changed file is analyzed again
     changed = library / "text.pdf"
     os.utime(changed, ns=(changed.stat().st_atime_ns, changed.stat().st_mtime_ns + 10**9))
     result = _analyze(str(library))
-    assert "1 to analyze, 12 already cached." in result.stdout
+    assert "1 to analyze, 13 already cached." in result.stdout
 
-    assert "13 to analyze" in _analyze(str(library), "--force").stdout
+    assert "14 to analyze" in _analyze(str(library), "--force").stdout
     assert "3 to analyze" in _analyze(str(library), "--retry-errors").stdout
 
 
 def test_no_recursive(library: Path) -> None:
     result = _analyze(str(library), "--no-recursive")
-    assert "Found 11 PDF files" in result.stdout
+    assert "Found 12 PDF files" in result.stdout
 
 
 def test_db_option(library: Path, tmp_path: Path, isolated_db: Path) -> None:
@@ -134,7 +134,7 @@ def test_interrupted_run_resumes(library: Path, monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(cli, "run_batch", real_run_batch)
     result = _analyze(str(library))
-    assert "9 to analyze, 4 already cached." in result.stdout
+    assert "10 to analyze, 4 already cached." in result.stdout
 
 
 def test_old_database_is_recreated(library: Path, isolated_db: Path) -> None:
@@ -144,7 +144,7 @@ def test_old_database_is_recreated(library: Path, isolated_db: Path) -> None:
     con.close()
     result = _analyze(str(library))
     assert "was recreated" in result.output
-    assert "13 to analyze, 0 already cached." in result.stdout
+    assert "14 to analyze, 0 already cached." in result.stdout
 
 
 # --- report and prune ---------------------------------------------------------------------
@@ -165,14 +165,14 @@ def test_report_after_analyze(library: Path, tmp_path: Path) -> None:
         app, ["report", str(library), "-l", "SCN", "--csv", str(csv_file), "--delimiter", ";"]
     )
     assert result.exit_code == 0, result.output
-    assert "Found 14 files in" in result.stdout
+    assert "Found 15 files in" in result.stdout
     assert "1 file not analyzed yet, 0 files outdated" in result.stdout
     assert "Errors (3):" in result.stdout  # corrupt, empty, encrypted
     assert "SCN files (3):" in result.stdout  # scanned, stamped_scans, sub/scan
-    assert "Wrote 14 files" in result.stdout
+    assert "Wrote 15 files" in result.stdout
     lines = csv_file.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0].startswith("path;name;status;class;pages")
-    assert len(lines) == 15
+    assert len(lines) == 16
 
 
 def test_prune_preview_then_apply(library: Path) -> None:

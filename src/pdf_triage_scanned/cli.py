@@ -39,7 +39,7 @@ config_app = typer.Typer(help="Show or change settings.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 
 out = Console(soft_wrap=True)  # never break long paths across lines
-err = Console(stderr=True)
+err = Console(stderr=True, soft_wrap=True)
 
 _MAX_LISTED = 20  # files listed per problem kind in the summary
 _COMMIT_SECONDS = 2.0  # save progress to the database at least this often
@@ -230,6 +230,11 @@ def analyze(
     except (CacheError, sqlite3.Error, OSError) as exc:
         err.print(f"[red]Cannot open the database: {escape(str(exc))}[/]")
         raise typer.Exit(code=2) from exc
+    if cache.recreated_from is not None:
+        err.print(
+            f"[yellow]The database was made by another version of pdftriage (schema "
+            f"{escape(cache.recreated_from)}) and was recreated: files will be analyzed again.[/]"
+        )
 
     with cache:
         found = discover(path, recursive=recursive, include_cloud=include_cloud)

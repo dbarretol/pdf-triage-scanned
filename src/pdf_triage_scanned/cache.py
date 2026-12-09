@@ -67,24 +67,50 @@ class Cache:
         """
         self.path = path
         self.classifier = classifier or classifier_id()
+        # Schema version of an older database that was thrown away and recreated, if any.
+        self.recreated_from: str | None = None
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._con = sqlite3.connect(path)
-        self._con.execute("PRAGMA foreign_keys = ON")
-        self._con.execute("PRAGMA journal_mode = WAL")
-        self._con.execute("PRAGMA synchronous = NORMAL")
+        self._con = self._connect()
+        version = self._schema_version()
+        if version is not None and version != str(SCHEMA_VERSION):
+            # It is only a cache: rebuild it rather than fail. Nothing else lives in this file
+            # (the F4 rename log goes in a file of its own).
+            self._con.close()
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{path}{suffix}").unlink(missing_ok=True)
+            self._con = self._connect()
+            self.recreated_from = version
         self._con.executescript(_SCHEMA)
-        row = self._con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-        if row is None:
+        if version is None or self.recreated_from is not None:
             self._con.execute(
                 "INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
             )
             self._con.commit()
-        elif int(row[0]) != SCHEMA_VERSION:
+
+    def _connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.path)
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute("PRAGMA journal_mode = WAL")
+        con.execute("PRAGMA synchronous = NORMAL")
+        return con
+
+    def _schema_version(self) -> str | None:
+        """Schema version stored in the file; None for a new, empty database.
+
+        Raises CacheError for a database that is not ours, so it is never overwritten.
+        """
+        tables = {r[0] for r in self._con.execute("SELECT name FROM sqlite_master")}
+        if not tables:
+            return None
+        row = None
+        if "meta" in tables:
+            row = self._con.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+        if row is None:
             self._con.close()
-            raise CacheError(
-                f"{path} has schema version {row[0]}, expected {SCHEMA_VERSION}. "
-                "Use another --db or delete the file."
-            )
+            raise CacheError(f"{self.path} is not a pdftriage database. Use another --db.")
+        return str(row[0])
 
     def __enter__(self) -> Self:
         return self

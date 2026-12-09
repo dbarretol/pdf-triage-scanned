@@ -4,6 +4,7 @@ See the README for the classes. Pages are never rendered and no OCR is done.
 """
 
 import dataclasses
+import functools
 import hashlib
 import itertools
 import json
@@ -13,7 +14,6 @@ from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 
 import pymupdf
-from pymupdf import mupdf
 
 from pdf_triage_scanned.models import (
     DocClass,
@@ -205,29 +205,47 @@ def _key(box: Sequence[float]) -> Box:
     return (x0, y0, x1, y1)
 
 
-class _ImageAlphas(mupdf.FzDevice2):
-    """Records the opacity of each image the page draws, in drawing order."""
+@functools.cache
+def _image_alphas_device() -> type | None:
+    """A MuPDF device class that records the opacity of each image drawn, in drawing order.
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.alphas: list[float] = []
-        self.use_virtual_fill_image()
+    It uses MuPDF's low-level bindings (``pymupdf.mupdf``), which change more between
+    versions than PyMuPDF's own API. So it is built on first use, never at import time: if
+    the bindings change, only this check is lost (None), and the program still runs.
+    """
+    try:
+        from pymupdf import mupdf
 
-    def fill_image(self, arg_0, arg_2, arg_3, arg_4, arg_5) -> None:
-        self.alphas.append(arg_4)  # arguments: ctx, image, ctm, alpha, color params
+        class ImageAlphas(mupdf.FzDevice2):
+            def __init__(self) -> None:
+                super().__init__()
+                self.alphas: list[float] = []
+                self.use_virtual_fill_image()
+
+            def fill_image(self, arg_0, arg_2, arg_3, arg_4, arg_5) -> None:
+                self.alphas.append(arg_4)  # arguments: ctx, image, ctm, alpha, color params
+
+    except Exception:  # the bindings changed: no opacity check
+        return None
+    return ImageAlphas
 
 
 def _image_alphas(page: pymupdf.Page) -> list[float] | None:
-    """The opacity (0..1) of each image drawn on the page, in drawing order; None on failure.
+    """The opacity (0..1) of each image drawn on the page, in drawing order; None if unknown.
 
     ``get_bboxlog`` and ``get_image_info`` do not give it: a graphics state with a fill
     opacity (``/ca``) makes an image translucent without a mask of its own.
     """
-    dev = _ImageAlphas()
+    device = _image_alphas_device()
+    if device is None:
+        return None
     try:
+        from pymupdf import mupdf
+
+        dev = device()
         mupdf.fz_run_page(page.this, dev, mupdf.FzMatrix(), mupdf.FzCookie())
         mupdf.fz_close_device(dev)
-    except Exception:  # a damaged page: the caller treats it as unknown
+    except Exception:  # a damaged page, or bindings that changed: the caller treats it as unknown
         return None
     return dev.alphas
 

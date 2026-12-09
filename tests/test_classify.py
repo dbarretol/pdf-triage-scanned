@@ -293,3 +293,43 @@ def test_level0_once_per_shared_resources(
     result = classify(path)
     assert result.doc_class is DocClass.TXT
     assert calls == 1
+
+
+def _device_that_fails() -> type:
+    class Broken:
+        def __init__(self) -> None:
+            raise TypeError("FzDevice2.__init__() takes different arguments now")
+
+    return Broken
+
+
+def test_device_factory_survives_changed_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The opacity device subclasses MuPDF's low-level ``FzDevice2``, which can change
+    between versions: building it then gives None instead of an error."""
+    from pymupdf import mupdf
+
+    from pdf_triage_scanned.classify import _image_alphas_device
+
+    _image_alphas_device.cache_clear()
+    try:
+        monkeypatch.setattr(mupdf, "FzDevice2", None)  # not a class any more
+        assert _image_alphas_device() is None
+    finally:
+        monkeypatch.undo()
+        _image_alphas_device.cache_clear()
+    assert _image_alphas_device() is not None
+
+
+@pytest.mark.parametrize("device", [lambda: None, _device_that_fails], ids=["none", "fails"])
+def test_changed_mupdf_bindings_only_lose_the_opacity_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: Callable[[], type | None]
+) -> None:
+    """Without the opacity device, text under an image stays visible (the rule before the
+    check): classification goes on, with no error."""
+    from pdf_triage_scanned import classify as classify_module
+
+    monkeypatch.setattr(classify_module, "_image_alphas_device", device)
+    path = tmp_path / "sample.pdf"
+    pdf_factory.make_text_under_scans(path)
+    result = classify(path, full=True)
+    assert result.doc_class is DocClass.TXT, result.error

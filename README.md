@@ -1,43 +1,118 @@
 # pdf-triage-scanned
 
-Command-line tool that batch-classifies PDF files by how their content is stored:
+**Find out which of your PDFs are scanned images and which have real, searchable text — across
+thousands of files, in minutes.**
 
-| Tag | Meaning |
-|---|---|
-| `[TXT]` | Native text (embedded, searchable) |
-| `[OCR]` | Scanned, with an OCR text layer |
-| `[SCN]` | Scanned, no text layer (needs OCR) |
-| `[MIX]` | Mix of text and scanned pages |
-| `[ERR]` | Corrupt, encrypted or unreadable |
+`pdftriage` is a command-line tool for large PDF collections (books, papers, archives). It puts
+every file in one of five classes, can write the class into the file name so you can see it
+in Explorer, and tells you exactly which files still need OCR.
 
-Designed for large collections (thousands of PDFs): it inspects page resources instead of rendering pages, runs in parallel, and caches results so later runs only process new or changed files.
+| Class | Meaning | What to do with it |
+|---|---|---|
+| `[TXT]` | Native text: the text is embedded and searchable | Nothing |
+| `[OCR]` | Scanned, but with an OCR text layer: searchable | Nothing (or re-OCR if the text is poor) |
+| `[SCN]` | Scanned, no text layer: just pictures of pages | Run it through an OCR tool |
+| `[MIX]` | A mix of text pages and scanned pages | Check it: part of it needs OCR |
+| `[ERR]` | Corrupt, encrypted or unreadable | Repair it or find another copy |
 
-> **Status:** 1.0. Classifying, reporting, tagging and settings work on Windows; Linux and macOS should work but are not tested.
+- **Fast:** it reads each page's font and image lists instead of rendering pages, and it
+  analyzes several files at once, one per CPU core.
+- **Safe:** analyzing never changes a file. Renaming is a separate step: it shows a preview
+  first, never overwrites a file, and can be undone.
+- **Resumable:** results are kept in a database. Interrupt a run and start it again: it only
+  analyzes what is new or changed.
+
+> **Status:** 1.0. Works on Windows; Linux and macOS should work but are not tested.
+
+## Contents
+
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [prune](#prune) · [config](#config)
+- [Where files are kept](#where-files-are-kept)
+- [How a PDF is classified](#how-a-pdf-is-classified)
+- [Limitations](#limitations)
+- [Development](#development)
 
 ## Install
 
-Requires [uv](https://docs.astral.sh/uv/).
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```
 uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
-uv tool upgrade pdf-triage-scanned     # later, to update
 ```
 
-This puts the `pdftriage` command on your PATH (run `uv tool update-shell` once if it is not
-found). Nothing else is needed: no OCR engine, no system libraries.
+This adds the `pdftriage` command to your PATH. If it is not found, run `uv tool update-shell`
+once and open a new terminal. Nothing else is needed: no OCR engine and no system libraries.
 
-## Usage
+To update later: `uv tool upgrade pdf-triage-scanned`.
+
+## Quick start
+
+```mermaid
+flowchart LR
+    folder[("Folder of PDFs")] -->|"1 analyze"| db[("Results database")]
+    db -->|"2 report"| summary["Summary table<br/>CSV file"]
+    db -->|"3 tag --apply"| renamed["Renamed files<br/>[SCN] title.pdf"]
+    renamed -->|"untag --undo"| folder
+    renamed -.->|"every rename logged"| log["renames.jsonl"]
+```
+
+**1. Analyze** a folder (with its subfolders). This reads the PDFs and stores a result for each
+one; it never modifies them.
 
 ```
-pdftriage analyze <folder>   # classify PDFs (never modifies files)
-pdftriage report  <folder>   # summary / CSV export
-pdftriage prune              # forget results of deleted or moved files
-pdftriage tag     <folder>   # preview renames; add --apply to rename
-pdftriage untag   <folder>   # remove tags; --undo reverts the last renames
-pdftriage config  show       # settings in effect; config set / unset change them
+pdftriage analyze D:\Books
+```
+
+**2. Look at the results.** `report` only reads the database, so it is instant.
+
+```
+pdftriage report D:\Books -l SCN
+```
+
+```
+Report
+┌───────┬───────┬───────┬───────┐
+│ class │ files │ share │ pages │
+├───────┼───────┼───────┼───────┤
+│ TXT   │ 4     │ 33%   │ 70    │
+│ OCR   │ 1     │ 8%    │ 5     │
+│ SCN   │ 2     │ 17%   │ 15    │
+│ MIX   │ 2     │ 17%   │ 30    │
+│ ERR   │ 3     │ 25%   │ 1     │
+│ all   │ 12    │ 100%  │ 121   │
+└───────┴───────┴───────┴───────┘
+SCN files (2):
+  D:\Books\scanned.pdf  5 pages, scanned 100%, ocr 0%
+  D:\Books\stamped_scans.pdf  10 pages, scanned 100%, ocr 0%
+```
+
+**3. Optionally, tag the file names.** Without `--apply` it only shows what it would do.
+
+```
+pdftriage tag D:\Books            # preview
+pdftriage tag D:\Books --apply    # rename: scanned.pdf -> [SCN] scanned.pdf
+pdftriage untag --undo --apply    # changed your mind? put the old names back
 ```
 
 Every command has `--help`.
+
+## Commands
+
+| Command | What it does | Changes files? |
+|---|---|---|
+| `analyze <folder>` | Classifies the PDFs and stores the results | No |
+| `report <folder>` | Summary per class; file lists; CSV export | No |
+| `tag <folder>` | Writes the class into file names | Only with `--apply` |
+| `untag <folder>` / `untag --undo` | Removes tags, or reverts the last renames | Only with `--apply` |
+| `prune [folder]` | Forgets the results of files that were deleted or moved | No (only the database) |
+| `config show` / `set` / `unset` | Shows or changes the settings | No (only the settings file) |
+
+`analyze`, `report` and `tag` take a folder (subfolders included; `--no-recursive` for that
+folder only) or a single PDF file.
+
+### analyze
 
 ```
 pdftriage analyze D:\Books                 # every PDF in the folder and its subfolders
@@ -46,22 +121,21 @@ pdftriage analyze book.pdf --pages         # one file, with one row per page
 pdftriage analyze D:\Books --full          # detailed check of every page (slower)
 ```
 
-Results are stored in a database, so only new or changed files (same path, size and
-modification time) are analyzed again: an interrupted run continues where it stopped.
+- **Only new work is done.** A file is analyzed again only if its path, size or modification
+  date changed, or if the classification rules or [thresholds](#thresholds) changed since.
+  An interrupted run continues where it stopped.
+- **Re-checking on purpose:** `--force` analyzes everything again; `--retry-errors` only the
+  `[ERR]` files.
+- **Speed:** one process per CPU core; `-j 4` uses four.
+- **A bad PDF never stops the run.** A file that takes longer than `--timeout` seconds
+  (default 300) or crashes the PDF library is marked `[ERR]`, and the run goes on.
+- **Windows:**
+  - Paths longer than 260 characters work.
+  - Files locked by another program are skipped and retried on the next run.
+  - OneDrive online-only files are skipped so they are not downloaded. `--include-cloud`
+    analyzes them too.
 
-- **Database:** `--db <file>`, else the `PDFTRIAGE_DB` environment variable, else `db_path` in
-  the [settings file](#settings), else `%LOCALAPPDATA%\pdftriage\pdftriage.db` (the path is
-  shown at the start of every run).
-- **Speed and safety:** one process per CPU core (`-j` to change). A file that takes longer than
-  `--timeout` seconds (default 300) or crashes the PDF library is marked `[ERR]` and the run goes on.
-- **Re-checking:** `--force` analyzes everything again; `--retry-errors` only the `[ERR]` files.
-  Results made by an older version of the rules or other thresholds are redone automatically.
-  A database made by an older pdftriage is recreated (with a warning): it only holds results.
-- **Windows:** long paths (over 260 characters) work. Files locked by another program are
-  skipped and retried on the next run. OneDrive online-only files are skipped so they are not
-  downloaded; `--include-cloud` analyzes them too.
-
-### Report
+### report
 
 ```
 pdftriage report D:\Books                       # files and pages per class
@@ -70,20 +144,18 @@ pdftriage report D:\Books --csv books.csv       # one line per file
 pdftriage report D:\Books --csv books.csv --delimiter ";"   # for Excel in Spanish
 ```
 
-`report` never opens a PDF: it lists the folder as it is today and reads the database.
-Files not analyzed yet, or changed since, are counted apart (run `analyze` to update them).
-Online-only files are counted separately: `analyze` skips them unless you add `--include-cloud`.
-The CSV is UTF-8 with BOM and has, per file: path, status, class, page counts by kind,
-`scanned_pct` / `ocr_pct` (share of non-empty pages), producer, creator, scan software hint,
-error and analysis date. With `--delimiter ";"` decimals use a comma.
+`report` never opens a PDF: it lists the folder as it is today and reads the stored results.
 
-### Prune
+- **Counted apart:** files that are not analyzed yet, changed since, or analyzed with other
+  thresholds; run `analyze` to update them. Online-only files are counted apart too.
+- **The CSV** is UTF-8 with BOM. It has one line per file with these columns:
+  - path, status and class;
+  - page counts by kind, and `scanned_pct` / `ocr_pct` (share of non-empty pages);
+  - producer, creator and scan software hint (from the PDF metadata);
+  - error and analysis date.
+- **`--delimiter ";"`** also writes decimals with a comma, as Excel in Spanish expects.
 
-Results of deleted or moved files stay in the database until you run
-`pdftriage prune [folder]`. It only shows them; `--apply` deletes them. Results on a drive or
-network share that is not connected right now are always kept.
-
-### Tag
+### tag and untag
 
 ```
 pdftriage tag D:\Books                     # preview: lists the renames, changes nothing
@@ -94,31 +166,42 @@ pdftriage untag D:\Books --apply           # remove the tags
 pdftriage untag --undo --apply             # revert the last tag or untag run (repeat to go back)
 ```
 
-- Only files with a current result are tagged: run `analyze` first (and again after changing
-  files). Running `tag` again replaces the tag, it never adds a second one; switching between
-  prefix and suffix moves it.
-- A rename never overwrites a file. It is skipped and reported when another file already has the
-  new name, when the name would pass 255 characters, or when the path would pass 259 characters
-  (the limit of Explorer and many programs). Locked files are reported too.
-- Every rename is written to `renames.jsonl`, next to the database, so `untag --undo` can revert
-  it. Results in the database follow the renamed files: no need to analyze again.
-- If `untag --undo` cannot rename a file (locked by another program), run it again: it retries
-  those files before going back to an earlier run. Files moved or renamed by hand since are
-  skipped for good.
-- `untag <folder>` removes any tag in the file names, whoever added it.
+- **Tagging needs current results.** Only files with an up-to-date result are tagged, so run
+  `analyze` first, and again after changing files.
+- **Running `tag` again is safe.** It replaces the tag and never adds a second one. Switching
+  between prefix and suffix moves the tag.
+- **A rename never overwrites a file.** These are skipped and listed:
+  - another file already has the new name;
+  - the name would pass 255 characters, or the path 259 (the limit of Explorer and many
+    programs);
+  - the file is locked by another program.
+- **Undo:**
+  - Every rename is written to `renames.jsonl`, next to the database.
+  - `untag --undo` reverts the last run; repeat it to go further back.
+  - If a file is locked when you undo, run `untag --undo --apply` again: it retries those
+    files before going back to an earlier run.
+  - Files you moved or renamed by hand since are skipped.
+- **Results follow the files:** after a rename there is no need to analyze again.
+- **`untag <folder>`** removes any tag in the file names, whoever added it.
 
-### Settings
+### prune
 
-Optional, in `%APPDATA%\pdftriage\config.toml` (`~/.config/pdftriage/config.toml` on Linux;
-the `PDFTRIAGE_CONFIG` environment variable points elsewhere). Without the file every default
-applies.
+Results of deleted or moved files stay in the database until you run `pdftriage prune [folder]`.
+It only lists them; `--apply` deletes them. Results on a drive or network share that is not
+connected right now are always kept.
+
+### config
+
+Settings are optional. Without a settings file, every default applies.
 
 ```
-pdftriage config show                          # every setting, its value and where it comes from
-pdftriage config set db_path D:\data\pdftriage.db
-pdftriage config set min_page_text 250
-pdftriage config unset min_page_text           # back to the default
+pdftriage config show                              # every setting, its value and where it comes from
+pdftriage config set db_path D:\data\pdftriage.db  # keep the database somewhere else
+pdftriage config set min_page_text 250             # change a threshold
+pdftriage config unset min_page_text               # back to the default
 ```
+
+The settings file is plain [TOML](https://toml.io); you can also edit it by hand:
 
 ```toml
 db_path = "D:/data/pdftriage.db"   # a relative path is relative to this file
@@ -127,29 +210,114 @@ db_path = "D:/data/pdftriage.db"   # a relative path is relative to this file
 min_page_text = 250
 ```
 
+- **Mistakes are caught.** An unknown name or a value out of range stops every command with a
+  message that says what to fix.
+- **Comments are lost on `config set`.** It rewrites the file, so comments in it are not kept.
+
+#### Thresholds
+
+These tune the rules described in [How a PDF is classified](#how-a-pdf-is-classified). The
+defaults were calibrated on real collections, so most people never need to change them.
+Shares go from 0 to 1 (`0.5`; `config set` also accepts `0,5`).
+
 | Threshold | Default | Meaning |
 |---|---|---|
 | `scan_min_dpi` | 60 | An image is page-sized if it has at least `large_image_share` of the pixels the page would have at this resolution (level 0). |
 | `large_image_share` | 0.5 | See `scan_min_dpi`. |
-| `scan_coverage` | 0.85 | Share of the page covered by images for a page to count as scanned (or OCR, with a text layer). |
-| `image_only_coverage` | 0.5 | With no text, a page this covered counts as scanned. |
-| `min_text_chars` | 50 | Characters a page needs to have text. |
-| `min_page_text` | 200 | Visible characters over a page-sized image needed to count the page as native text (a stamp or footer has fewer). |
-| `control_sample` | 10 | Text pages re-checked in detail; a contradiction re-checks every page. |
-| `pure_class` | 0.95 | Share of non-empty pages of one kind for a pure class; otherwise `[MIX]`. Above 0.5. |
-| `ocr_share` | 0.5 | Among image pages, share with a text layer for `[OCR]` instead of `[SCN]`. |
+| `scan_coverage` | 0.85 | Share of the page an image must cover to be a page scan. |
+| `image_only_coverage` | 0.5 | With no text, a page at least this covered counts as scanned. |
+| `min_text_chars` | 50 | Characters a page needs to have any text at all. |
+| `min_page_text` | 200 | Visible characters over a page scan needed to count the page as native text. A stamp or footer has fewer. |
+| `control_sample` | 10 | Text pages re-checked in detail per file; 0 turns the check off. |
+| `pure_class` | 0.95 | Share of non-empty pages of one kind for a pure class; otherwise `[MIX]`. Must be above 0.5. |
+| `ocr_share` | 0.5 | Among image pages, the share with a text layer needed for `[OCR]` instead of `[SCN]`. |
 
-Shares go from 0 to 1 (`0.5`; `config set` also takes `0,5`). Unknown names and values out of
-range are errors, so a typo never goes unnoticed. Changing a threshold does not lose anything:
-results made with other thresholds count as outdated in `report` and `tag`, and the next
-`analyze` redoes those files. `config set` rewrites the file, so comments in it are not kept.
+Changing a threshold loses nothing. Results made with other thresholds count as outdated in
+`report` and `tag`, and the next `analyze` redoes only those files.
 
-### How it decides
+## Where files are kept
 
-1. **Level 0** – every page: reads only the page's font and image lists.
-2. **Level 1** – pages that look scanned or doubtful, plus a control sample of ~10 "text" pages: measures real image coverage and visible / invisible (OCR) text. A page covered by an image needs a page's worth of visible text (200 characters) to count as text: a stamp, footer or page number over a scan does not make it searchable. An image drawn on three or more pages (a background, frame, logo or blank filler) is decoration, never a scan, so it does not count as coverage. Text drawn *under* an opaque page-sized image is hidden by it, so it counts as an OCR layer (some OCR tools put it there instead of using invisible text). A translucent image (a watermark) or a repeated one hides nothing.
-3. **Escalation** – if the control sample contradicts level 0, every page gets level 1.
-4. **Document class** – ≥ 95 % of non-empty pages of one kind gives a pure class; otherwise `[MIX]`. A scanned document is `[OCR]` when most of its image pages have a text layer: covers, blank and picture pages never get one.
+`pdftriage` never writes anything next to your PDFs except the renames you ask for. The path of
+the database is printed at the start of every command.
+
+| What | Windows default | Change it with |
+|---|---|---|
+| Results database | `%LOCALAPPDATA%\pdftriage\pdftriage.db` | `--db <file>` > `PDFTRIAGE_DB` > `db_path` in the settings |
+| Rename log | `renames.jsonl`, next to the database | follows the database |
+| Settings | `%APPDATA%\pdftriage\config.toml` | `PDFTRIAGE_CONFIG` |
+
+When several are given, the leftmost wins: `--db`, then the `PDFTRIAGE_DB` environment
+variable, then `db_path`. On Linux the defaults are `~/.local/share/pdftriage/` and
+`~/.config/pdftriage/`.
+
+The database only holds results that can be computed again. If a newer `pdftriage` needs a
+different format, it recreates the database (with a warning) and files are analyzed again. The
+rename log is a separate file, so `untag --undo` keeps working.
+
+## How a PDF is classified
+
+No page is rendered and no OCR is done. The tool reads how each page is built: which fonts and
+images it uses, how much of the page the images cover, and whether its text is visible or
+invisible. An OCR layer is usually invisible text placed over a page scan.
+
+```mermaid
+flowchart TD
+    start["Every page<br/><b>Level 0</b>: font and image lists only"] --> verdict{"Level 0 verdict"}
+    verdict -->|"fonts, no page-sized image"| text0["Probably text"]
+    verdict -->|"page-sized image or doubtful"| level1
+    text0 --> sample{"<b>Control sample</b><br/>~10 of these pages<br/>checked at level 1"}
+    sample -->|"all text"| keep["Kept as text"]
+    sample -->|"a scan or OCR found"| escalate["<b>Escalation</b><br/>every page goes to level 1"]
+    escalate --> level1["<b>Level 1</b><br/>image coverage and<br/>visible / invisible text"]
+    level1 --> kind["Page kind:<br/>text · ocr · scanned · empty"]
+    keep --> kind
+    kind --> doc{"<b>Document</b><br/>share of non-empty pages"}
+    doc -->|"≥ 95 % text"| TXT["[TXT]"]
+    doc -->|"≥ 95 % image, half or more with a text layer"| OCR["[OCR]"]
+    doc -->|"≥ 95 % image, fewer with one"| SCN["[SCN]"]
+    doc -->|"anything else"| MIX["[MIX]"]
+```
+
+1. **Level 0, every page.** This step reads only the page's font list and image list, so it is
+   very fast. A page with fonts and no page-sized image is probably text. Any other page goes
+   on to level 1.
+2. **Control sample.** About 10 "probably text" pages are spread through the file and checked
+   at level 1. If any of them turns out to be a scan (with or without OCR), level 0 is not reliable for this file, and
+   every page is checked (escalation). `--full` always checks every page.
+3. **Level 1** measures how much of the page images really cover and how many characters are
+   visible or invisible. It then decides the page kind:
+
+   | The page has… | Page kind |
+   |---|---|
+   | (almost) no text, and images cover at least half of it | scanned |
+   | (almost) no text and few images (blank, or vector drawings only) | empty: not counted |
+   | a page scan with as much invisible text as visible, or more | ocr |
+   | a page scan with a page's worth (200+ characters) of visible text | text |
+   | a page scan with only a little visible text (a stamp, footer or page number) | scanned |
+   | no page scan, and mostly invisible text | ocr |
+   | no page scan, and visible text | text |
+
+4. **Document class.** Empty pages are ignored. If at least 95 % of the remaining pages are
+   text, the file is `[TXT]`. If at least 95 % are image pages (scanned or ocr), it is `[OCR]`
+   when at least half of them have a text layer, otherwise `[SCN]`. Half, not all, because OCR
+   tools leave covers, blank pages and pictures without text. Anything else is `[MIX]`. A file that
+   cannot be opened, needs a password or has no content is `[ERR]`.
+
+These cases are handled so that they are not mistaken for scans:
+
+- **Repeated images:** an image drawn on three or more pages is decoration (a background, frame,
+  logo or blank filler), so it does not count as coverage. A real scan never repeats an image.
+- **Text under the image:** some OCR tools draw the text under an opaque page scan instead of
+  making it invisible. Text hidden by the image counts as an OCR layer.
+- **Watermarks:** translucent images hide nothing.
+
+## Limitations
+
+- **No OCR.** It tells you which files need OCR; a tool such as
+  [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) does the OCR itself.
+- **No judgement of OCR quality.** An `[OCR]` file has a text layer, but that text may be poor.
+- **Password-protected PDFs** cannot be read and come out as `[ERR]`.
+- **Files must end in `.pdf`** (any letter case) to be found.
 
 ## Development
 

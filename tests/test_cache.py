@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from pdf_triage_scanned import cache as cache_module
+from pdf_triage_scanned import classify as classify_module
 from pdf_triage_scanned.cache import Cache, CacheError
-from pdf_triage_scanned.classify import classify
+from pdf_triage_scanned.classify import DEFAULT_THRESHOLDS, classifier_id, classify
 from pdf_triage_scanned.discover import FoundFile, discover
-from pdf_triage_scanned.models import DocClass
+from pdf_triage_scanned.models import DocClass, Thresholds
 
 
 @pytest.fixture
@@ -61,9 +61,7 @@ def test_load_missing(db: Path) -> None:
         assert cache.load("nope.pdf") is None
 
 
-def test_fresh_rules(
-    db: Path, sample_pdfs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_fresh_rules(db: Path, sample_pdfs: dict[str, Path]) -> None:
     ok, err = _found(sample_pdfs["text"]), _found(sample_pdfs["corrupt"])
     with Cache(db) as cache:
         cache.store(ok, classify(sample_pdfs["text"]))
@@ -78,9 +76,21 @@ def test_fresh_rules(
         assert cache.fresh([ok, err], retry_errors=True) == {ok.path}
         # only the files asked for
         assert cache.fresh([ok]) == {ok.path}
-        # new classifier rules
-        monkeypatch.setattr(cache_module, "CLASSIFIER_VERSION", cache_module.CLASSIFIER_VERSION + 1)
+    # other rules or thresholds: nothing is fresh
+    with Cache(db, classifier=classifier_id(replace(DEFAULT_THRESHOLDS, min_page_text=1))) as cache:
         assert cache.fresh([ok, err]) == set()
+    with Cache(db) as cache:
+        assert cache.fresh([ok, err]) == {ok.path, err.path}
+
+
+def test_classifier_id_follows_rules_and_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = classifier_id()
+    assert base == classifier_id(Thresholds())  # stable
+    assert classifier_id(replace(DEFAULT_THRESHOLDS, scan_coverage=0.8)) != base
+    monkeypatch.setattr(
+        classify_module, "CLASSIFIER_VERSION", classify_module.CLASSIFIER_VERSION + 1
+    )
+    assert classifier_id() != base
 
 
 def test_class_counts(db: Path, sample_pdfs: dict[str, Path]) -> None:

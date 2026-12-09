@@ -4,6 +4,8 @@ import shutil
 import time
 from pathlib import Path
 
+import pytest
+
 from pdf_triage_scanned.batch import Outcome, analyze_file, run_batch
 from pdf_triage_scanned.discover import discover
 from pdf_triage_scanned.models import DocClass
@@ -63,6 +65,23 @@ def test_crashed_worker_is_replaced(tmp_path: Path, sample_pdfs: dict[str, Path]
     for name in ("b_ok", "d_ok"):
         result = outcomes[name].result
         assert result is not None and result.doc_class is DocClass.SCN
+
+
+def test_interrupt_stops_busy_workers_at_once(tmp_path: Path, sample_pdfs: dict[str, Path]) -> None:
+    """Ctrl+C with several workers busy: they are all killed together, not one after another."""
+    for name in ("a_ok", "b_hang", "c_hang", "d_hang"):
+        shutil.copy(sample_pdfs["text"], tmp_path / f"{name}.pdf")
+    files = discover(tmp_path).files
+    raised_at = 0.0
+
+    def on_outcome(outcome: Outcome) -> None:
+        nonlocal raised_at
+        raised_at = time.monotonic()
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_batch(files, on_outcome, workers=4, timeout=600, analyzer=misbehaving_analyzer)
+    assert time.monotonic() - raised_at < 2  # was about 2 s per busy worker
 
 
 @windows_only

@@ -96,6 +96,9 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   (the limit of Explorer and many programs). Locked files are reported too.
 - Every rename is written to `renames.jsonl`, next to the database, so `untag --undo` can revert
   it. Results in the database follow the renamed files: no need to analyze again.
+- If `untag --undo` cannot rename a file (locked by another program), run it again: it retries
+  those files before going back to an earlier run. Files moved or renamed by hand since are
+  skipped for good.
 - `untag <folder>` removes any tag in the file names, whoever added it.
 
 ### How it decides

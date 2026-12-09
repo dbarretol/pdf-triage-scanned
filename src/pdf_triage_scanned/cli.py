@@ -33,6 +33,7 @@ from pdf_triage_scanned.config import (
     DB_KEY,
     THRESHOLD_RULES,
     ConfigError,
+    ConfigFileError,
     Settings,
     load_settings,
     normalize_key,
@@ -255,7 +256,13 @@ def _load_settings() -> Settings:
         return load_settings()
     except ConfigError as exc:
         err.print(f"[red]Bad settings file. {_esc(str(exc))}[/]")
-        err.print("Fix it, or see 'pdftriage config show' and 'pdftriage config unset'.")
+        if isinstance(exc, ConfigFileError):
+            err.print("Fix the file in a text editor, or delete it to use the defaults.")
+        else:
+            err.print(
+                "Fix the value in the file, or go back to the default with "
+                "'pdftriage config unset <name>'."
+            )
         raise typer.Exit(code=2) from exc
 
 
@@ -610,8 +617,9 @@ def tag(
             out.print(f"{_files(plan.unchanged)} already tagged.")
         if plan.not_current:
             out.print(
-                f"[yellow]Not tagged: {_files(plan.not_current)} not analyzed yet or changed "
-                f"since. Run 'pdftriage analyze {_esc(str(path))}' first.[/]"
+                f"[yellow]Not tagged: {_files(plan.not_current)} not analyzed yet or outdated "
+                f"(changed, or analyzed with other rules). "
+                f"Run 'pdftriage analyze {_esc(str(path))}' first.[/]"
             )
         if not plan.renames:
             out.print("Nothing to rename.")

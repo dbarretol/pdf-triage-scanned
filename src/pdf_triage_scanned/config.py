@@ -37,6 +37,12 @@ class ConfigError(Exception):
     """The settings file cannot be read, or a setting is not valid."""
 
 
+class ConfigFileError(ConfigError):
+    """The settings file cannot be read at all (not TOML, not UTF-8, no access): only an
+    editor fixes it, since ``config set`` and ``config unset`` must read it first.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class _Rule:
     kind: type[int] | type[float]
@@ -143,13 +149,13 @@ def read_raw(path: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        raise ConfigError(f"Cannot read {path}: {exc.strerror or exc}") from None
+        raise ConfigFileError(f"Cannot read {path}: {exc.strerror or exc}") from None
     try:
         return tomllib.loads(data.decode("utf-8-sig"))  # Notepad may add a BOM
     except UnicodeDecodeError:
-        raise ConfigError(f"{path} is not UTF-8 text.") from None
+        raise ConfigFileError(f"{path} is not UTF-8 text.") from None
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path} is not valid TOML: {exc}") from None
+        raise ConfigFileError(f"{path} is not valid TOML: {exc}") from None
 
 
 def check_threshold(name: str, value: object) -> int | float:

@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -56,6 +57,35 @@ CREATE TABLE IF NOT EXISTS pages (
 
 class CacheError(Exception):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class CachedFile:
+    """Per-file summary stored in the cache (no page detail)."""
+
+    path: str
+    size: int
+    mtime_ns: int
+    doc_class: DocClass
+    page_count: int
+    text_pages: int
+    ocr_pages: int
+    scanned_pages: int
+    empty_pages: int
+    image_ratio: float
+    escalated: bool
+    full: bool
+    producer: str
+    creator: str
+    scan_hint: str | None
+    error: str | None
+    analyzed_at: str
+
+
+_SUMMARY_COLUMNS = (
+    "path, size, mtime_ns, doc_class, page_count, text_pages, ocr_pages, scanned_pages, "
+    "empty_pages, image_ratio, escalated, full, producer, creator, scan_hint, error, analyzed_at"
+)
 
 
 class Cache:
@@ -198,6 +228,30 @@ class Cache:
             if path in wanted:
                 counts[DocClass(doc_class)] += 1
         return counts
+
+    def summaries(self, paths: Iterable[str]) -> dict[str, CachedFile]:
+        """Stored summary of each given path that is in the cache, valid or not."""
+        wanted = set(paths)
+        found: dict[str, CachedFile] = {}
+        for row in self._con.execute(f"SELECT {_SUMMARY_COLUMNS} FROM files"):
+            if row[0] in wanted:
+                path, size, mtime, cls, pages, txt, ocr, scn, empty, ratio, esc, full, *rest = row
+                producer, creator, hint, error, analyzed_at = rest
+                found[path] = CachedFile(
+                    path, size, mtime, DocClass(cls), pages, txt, ocr, scn, empty, ratio,
+                    bool(esc), bool(full), producer, creator, hint, error, analyzed_at,
+                )  # fmt: skip
+        return found
+
+    def paths(self) -> list[str]:
+        """Every path in the cache."""
+        return [r[0] for r in self._con.execute("SELECT path FROM files ORDER BY path")]
+
+    def delete(self, paths: Iterable[str]) -> int:
+        """Remove these paths (and their pages). Returns how many rows were deleted."""
+        cur = self._con.executemany("DELETE FROM files WHERE path = ?", [(p,) for p in paths])
+        self._con.commit()
+        return cur.rowcount
 
     # --- Store ---
 

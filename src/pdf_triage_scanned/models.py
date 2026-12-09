@@ -47,13 +47,17 @@ class Thresholds:
     min_text_chars: int = 50
     # Level 1: visible characters a page-sized image needs on top of it to be native text.
     # Less (a library stamp, a page number, a JSTOR footer) leaves the page scanned.
-    min_page_text: int = 300
+    # Calibrated (F3): stamps are ~100-150 characters; sparse native pages over a full-page
+    # decorative background start at ~260.
+    min_page_text: int = 200
     # Control sample: level-0 text pages re-checked at level 1.
     control_sample: int = 10
     # Document: share of counted pages needed for a pure class; otherwise MIX.
     pure_class: float = 0.95
     # Document: among image pages (OCR + scanned), share with a text layer needed for OCR.
-    ocr_share: float = 0.9
+    # Calibrated (F3): OCR engines leave covers, blank and picture pages without text, so OCR
+    # books measured 78-100 %; books never OCR'd measured 0 %.
+    ocr_share: float = 0.5
 
 
 @dataclass(slots=True)

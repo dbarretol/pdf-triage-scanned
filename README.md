@@ -66,6 +66,7 @@ pdftriage report D:\Books --csv books.csv --delimiter ";"   # for Excel in Spani
 
 `report` never opens a PDF: it lists the folder as it is today and reads the database.
 Files not analyzed yet, or changed since, are counted apart (run `analyze` to update them).
+Online-only files are counted separately: `analyze` skips them unless you add `--include-cloud`.
 The CSV is UTF-8 with BOM and has, per file: path, status, class, page counts by kind,
 `scanned_pct` / `ocr_pct` (share of non-empty pages), producer, creator, scan software hint,
 error and analysis date. With `--delimiter ";"` decimals use a comma.

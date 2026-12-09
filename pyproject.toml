@@ -1,6 +1,6 @@
 [project]
 name = "pdf-triage-scanned"
-version = "0.0.1"
+version = "1.0.0"
 description = "Batch-classify PDFs as native text, scanned, scanned with OCR, or mixed."
 readme = "README.md"
 license = "AGPL-3.0-or-later"

@@ -19,7 +19,7 @@ Designed for large collections (thousands of PDFs): it inspects page resources i
 Requires [uv](https://docs.astral.sh/uv/).
 
 ```
-uv tool install git+https://github.com/<owner>/pdf-triage-scanned
+uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
 ```
 
 ## Usage

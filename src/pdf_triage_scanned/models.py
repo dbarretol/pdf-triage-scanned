@@ -45,6 +45,9 @@ class Thresholds:
     image_only_coverage: float = 0.5  # with no text, a page this covered counts as scanned
     # Level 1: non-whitespace characters needed for a page to "have text".
     min_text_chars: int = 50
+    # Level 1: visible characters a page-sized image needs on top of it to be native text.
+    # Less (a library stamp, a page number, a JSTOR footer) leaves the page scanned.
+    min_page_text: int = 300
     # Control sample: level-0 text pages re-checked at level 1.
     control_sample: int = 10
     # Document: share of counted pages needed for a pure class; otherwise MIX.

@@ -3,7 +3,10 @@
 See the README for the classes. Pages are never rendered and no OCR is done.
 """
 
+import dataclasses
+import hashlib
 import itertools
+import json
 import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -20,6 +23,17 @@ from pdf_triage_scanned.models import (
 )
 
 DEFAULT_THRESHOLDS = Thresholds()
+
+# Bump when the classification rules change (code, not thresholds): cached results made by
+# other rules are then analyzed again. Threshold changes are caught by classifier_id().
+CLASSIFIER_VERSION = 2
+
+
+def classifier_id(th: Thresholds = DEFAULT_THRESHOLDS) -> str:
+    """Fingerprint of the rules and thresholds a result was made with, e.g. ``2-1a2b3c4d5e6f``."""
+    payload = json.dumps(dataclasses.asdict(th), sort_keys=True)
+    return f"{CLASSIFIER_VERSION}-{hashlib.sha256(payload.encode()).hexdigest()[:12]}"
+
 
 # Scanner and OCR software that often shows up in the Producer / Creator metadata.
 _SCAN_SOFTWARE = re.compile(
@@ -127,9 +141,14 @@ def level1_page(
     if total < th.min_text_chars:
         kind = PageKind.SCANNED if coverage >= th.image_only_coverage else PageKind.EMPTY
     elif coverage >= th.scan_coverage:
-        # Text over a page-sized image: an OCR layer if mostly invisible. Visible text over a
-        # full-page background is treated as native text.
-        kind = PageKind.OCR if invisible >= visible else PageKind.TEXT
+        # Text over a page-sized image: an OCR layer if mostly invisible. Visible text counts as
+        # native only if there is a page's worth of it: a stamp or footer over a scan does not.
+        if invisible >= visible:
+            kind = PageKind.OCR
+        elif visible >= th.min_page_text:
+            kind = PageKind.TEXT
+        else:
+            kind = PageKind.SCANNED
     elif invisible > visible:
         kind = PageKind.OCR
     else:

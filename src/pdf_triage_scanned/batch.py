@@ -23,6 +23,8 @@ from pdf_triage_scanned.models import DocClass, DocumentResult
 
 DEFAULT_TIMEOUT = 300.0  # seconds per file
 _POLL_SECONDS = 0.2
+# On exit, idle workers get this long (one shared deadline) to leave before being killed.
+_STOP_GRACE_SECONDS = 2.0
 
 
 @dataclass(slots=True)
@@ -118,11 +120,25 @@ class _Slot:
         self.proc.join(timeout=5)
         self.conn.close()
 
-    def stop(self) -> None:
+    def ask_to_stop(self) -> None:
         with contextlib.suppress(OSError):
             self.conn.send(None)
-        self.proc.join(timeout=2)
-        self.kill()
+
+
+def _stop_all(slots: Sequence[_Slot], grace: float = _STOP_GRACE_SECONDS) -> None:
+    """Stop every worker at once. Busy ones (interrupted run) are killed: their result would
+    not be read anyway. Idle ones are asked to exit and get one shared grace period.
+    """
+    for slot in slots:
+        if slot.task is not None:
+            slot.kill()
+        else:
+            slot.ask_to_stop()
+    deadline = time.monotonic() + grace
+    for slot in slots:
+        slot.proc.join(timeout=max(0.0, deadline - time.monotonic()))
+    for slot in slots:
+        slot.kill()
 
 
 def run_batch(
@@ -174,5 +190,4 @@ def run_batch(
                     slot.restart()
                     on_outcome(Outcome(task, _err(task, f"timed out after {timeout:g} s")))
     finally:
-        for slot in slots:
-            slot.stop()
+        _stop_all(slots)

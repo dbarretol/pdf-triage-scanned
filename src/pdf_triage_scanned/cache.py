@@ -8,12 +8,11 @@ from types import TracebackType
 from typing import Self
 
 from pdf_triage_scanned import __version__
+from pdf_triage_scanned.classify import classifier_id
 from pdf_triage_scanned.discover import FoundFile
 from pdf_triage_scanned.models import DocClass, DocumentResult, Level0, PageKind, PageResult
 
-SCHEMA_VERSION = 1
-# Bump when classification rules change: older rows are then analyzed again.
-CLASSIFIER_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -37,7 +36,7 @@ CREATE TABLE IF NOT EXISTS files (
     creator            TEXT NOT NULL,
     scan_hint          TEXT,
     error              TEXT,
-    classifier_version INTEGER NOT NULL,
+    classifier         TEXT NOT NULL,
     tool_version       TEXT NOT NULL,
     analyzed_at        TEXT NOT NULL
 );
@@ -62,8 +61,12 @@ class CacheError(Exception):
 class Cache:
     """Results database. Use as a context manager; call :meth:`commit` to save progress."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, classifier: str | None = None) -> None:
+        """``classifier``: id of the rules and thresholds in use (default: the built-in ones).
+        Rows made with another id are not fresh.
+        """
         self.path = path
+        self.classifier = classifier or classifier_id()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(path)
         self._con.execute("PRAGMA foreign_keys = ON")
@@ -110,13 +113,13 @@ class Cache:
         wanted = {f.path: f for f in files}
         valid: set[str] = set()
         rows = self._con.execute(
-            "SELECT path, size, mtime_ns, full, doc_class, classifier_version FROM files"
+            "SELECT path, size, mtime_ns, full, doc_class, classifier FROM files"
         )
-        for path, size, mtime_ns, was_full, doc_class, version in rows:
+        for path, size, mtime_ns, was_full, doc_class, classifier in rows:
             f = wanted.get(path)
             if f is None or f.size != size or f.mtime_ns != mtime_ns:
                 continue
-            if version != CLASSIFIER_VERSION or (full and not was_full):
+            if classifier != self.classifier or (full and not was_full):
                 continue
             if retry_errors and doc_class == DocClass.ERR:
                 continue
@@ -195,7 +198,7 @@ class Cache:
                 result.creator,
                 result.scan_hint,
                 result.error,
-                CLASSIFIER_VERSION,
+                self.classifier,
                 __version__,
                 datetime.now(UTC).isoformat(timespec="seconds"),
             ),

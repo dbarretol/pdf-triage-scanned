@@ -8,6 +8,7 @@ import pytest
 from pdf_triage_scanned.config import (
     THRESHOLD_RULES,
     ConfigError,
+    ConfigFileError,
     check_threshold,
     default_config_path,
     load_settings,
@@ -84,7 +85,7 @@ def test_bad_settings(config_file: Path, text: str, message: str) -> None:
 
 def test_not_utf8(config_file: Path) -> None:
     config_file.write_bytes(b'db_path = "caf\xe9.db"')
-    with pytest.raises(ConfigError, match="not UTF-8"):
+    with pytest.raises(ConfigFileError, match="not UTF-8"):
         load_settings()
 
 

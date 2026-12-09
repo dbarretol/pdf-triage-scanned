@@ -367,6 +367,7 @@ def test_bad_config_stops_commands(config_file: Path, library: Path) -> None:
     assert result.exit_code == 2
     assert "Bad settings file" in result.output
     assert "min_page_text must be a whole number, 0 or more" in result.output
+    assert "config unset <name>" in result.output
     assert runner.invoke(app, ["untag", "--undo"]).exit_code == 2
 
     result = _config("show", code=2)
@@ -375,3 +376,24 @@ def test_bad_config_stops_commands(config_file: Path, library: Path) -> None:
     assert "still has a problem" in result.output
     _config("unset", "min_page_text")
     _config("show")
+
+
+def test_unreadable_config_needs_an_editor(config_file: Path, library: Path) -> None:
+    config_file.write_text("[thresholds\n", encoding="utf-8")
+    result = runner.invoke(app, ["analyze", str(library)])
+    assert result.exit_code == 2
+    assert "not valid TOML" in result.output
+    assert "text editor" in result.output
+    assert "config unset" not in result.output  # it cannot read the file either
+    assert "not valid TOML" in _config("unset", "min_page_text", code=2).output
+
+
+def test_tag_after_a_threshold_change(sample_pdfs: dict[str, Path], tmp_path: Path) -> None:
+    shutil.copy(sample_pdfs["scanned"], tmp_path / "scan.pdf")
+    _analyze(str(tmp_path))
+    _config("set", "min_page_text", "250")
+    result = runner.invoke(app, ["tag", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "1 file not analyzed yet or outdated (changed, or analyzed with other rules)" in (
+        result.stdout
+    )

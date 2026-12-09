@@ -17,9 +17,9 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any
 
-from pdf_triage_scanned.classify import classify
+from pdf_triage_scanned.classify import DEFAULT_THRESHOLDS, classify
 from pdf_triage_scanned.discover import FoundFile
-from pdf_triage_scanned.models import DocClass, DocumentResult
+from pdf_triage_scanned.models import DocClass, DocumentResult, Thresholds
 
 DEFAULT_TIMEOUT = 300.0  # seconds per file
 _POLL_SECONDS = 0.2
@@ -44,7 +44,9 @@ def _err(found: FoundFile, message: str) -> DocumentResult:
     return DocumentResult(path=Path(found.path), doc_class=DocClass.ERR, error=message)
 
 
-def analyze_file(found: FoundFile, full: bool = False) -> Outcome:
+def analyze_file(
+    found: FoundFile, full: bool = False, th: Thresholds = DEFAULT_THRESHOLDS
+) -> Outcome:
     """Classify one file (runs inside a worker)."""
     open_path = found.open_path
     try:
@@ -57,18 +59,18 @@ def analyze_file(found: FoundFile, full: bool = False) -> Outcome:
     except OSError as exc:
         return Outcome(found, None, f"cannot read: {exc.strerror or exc}")
 
-    result = classify(Path(open_path), full=full)
+    result = classify(Path(open_path), full=full, th=th)
     result.path = Path(found.path)
     if result.error and open_path != found.path:
         result.error = result.error.replace(open_path, found.path)
     return Outcome(found, result)
 
 
-type Analyzer = Callable[[FoundFile, bool], Outcome]
+type Analyzer = Callable[[FoundFile, bool, Thresholds], Outcome]
 """Runs in a worker; must be a top-level (picklable) function."""
 
 
-def _worker_main(conn: Connection, full: bool, analyzer: Analyzer) -> None:
+def _worker_main(conn: Connection, full: bool, th: Thresholds, analyzer: Analyzer) -> None:
     # Ctrl+C is handled by the parent, which stops the workers itself.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     import pymupdf
@@ -81,14 +83,14 @@ def _worker_main(conn: Connection, full: bool, analyzer: Analyzer) -> None:
             return
         if task is None:
             return
-        conn.send(analyzer(task, full))
+        conn.send(analyzer(task, full, th))
 
 
 class _Slot:
     """One worker process and the file it is working on."""
 
-    def __init__(self, ctx: SpawnContext, full: bool, analyzer: Analyzer) -> None:
-        self._ctx, self._full, self._analyzer = ctx, full, analyzer
+    def __init__(self, ctx: SpawnContext, full: bool, th: Thresholds, analyzer: Analyzer) -> None:
+        self._ctx, self._full, self._th, self._analyzer = ctx, full, th, analyzer
         self.task: FoundFile | None = None
         self.started = 0.0
         self.conn: Any  # Connection, or PipeConnection on Windows
@@ -98,7 +100,7 @@ class _Slot:
     def _spawn(self) -> None:
         parent, child = self._ctx.Pipe()
         self.proc = self._ctx.Process(
-            target=_worker_main, args=(child, self._full, self._analyzer), daemon=True
+            target=_worker_main, args=(child, self._full, self._th, self._analyzer), daemon=True
         )
         self.proc.start()
         child.close()
@@ -148,17 +150,18 @@ def run_batch(
     workers: int | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     full: bool = False,
+    th: Thresholds = DEFAULT_THRESHOLDS,
     analyzer: Analyzer = analyze_file,
 ) -> None:
     """Analyze ``files`` in worker processes, calling ``on_outcome`` (in this process) as each
-    one finishes. Results arrive in completion order.
+    one finishes. Results arrive in completion order. ``th``: thresholds to classify with.
     """
     if not files:
         return
     ctx = mp.get_context("spawn")  # the only method on Windows; same behavior everywhere
     pending = deque(files)
     count = min(workers or default_workers(), len(files))
-    slots = [_Slot(ctx, full, analyzer) for _ in range(count)]
+    slots = [_Slot(ctx, full, th, analyzer) for _ in range(count)]
     try:
         while True:
             for slot in slots:

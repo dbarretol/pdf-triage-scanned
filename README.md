@@ -31,13 +31,26 @@ pdftriage tag     <folder>   # preview renames; add --apply to rename
 pdftriage untag   <folder>   # remove tags
 ```
 
-Currently only `analyze <file.pdf>` works, on a single file:
+Currently `analyze` works; the other commands are not implemented yet.
 
 ```
-pdftriage analyze book.pdf            # class and page counts
-pdftriage analyze book.pdf --pages    # plus one row per page
-pdftriage analyze book.pdf --full     # detailed check of every page (slower)
+pdftriage analyze D:\Books                 # every PDF in the folder and its subfolders
+pdftriage analyze D:\Books --no-recursive  # this folder only
+pdftriage analyze book.pdf --pages         # one file, with one row per page
+pdftriage analyze D:\Books --full          # detailed check of every page (slower)
 ```
+
+Results are stored in a database, so only new or changed files (same path, size and
+modification time) are analyzed again: an interrupted run continues where it stopped.
+
+- **Database:** `--db <file>`, else the `PDFTRIAGE_DB` environment variable, else
+  `%LOCALAPPDATA%\pdftriage\pdftriage.db` (the path is shown at the start of every run).
+- **Speed and safety:** one process per CPU core (`-j` to change). A file that takes longer than
+  `--timeout` seconds (default 300) or crashes the PDF library is marked `[ERR]` and the run goes on.
+- **Re-checking:** `--force` analyzes everything again; `--retry-errors` only the `[ERR]` files.
+- **Windows:** long paths (over 260 characters) work. Files locked by another program are
+  skipped and retried on the next run. OneDrive online-only files are skipped so they are not
+  downloaded; `--include-cloud` analyzes them too.
 
 ### How it decides
 

@@ -104,7 +104,7 @@ class Cache:
         version = self._schema_version()
         if version is not None and version != str(SCHEMA_VERSION):
             # It is only a cache: rebuild it rather than fail. Nothing else lives in this file
-            # (the F4 rename log goes in a file of its own).
+            # (the rename log is a file of its own, see tagging.log_path).
             self._con.close()
             for suffix in ("", "-wal", "-shm"):
                 Path(f"{path}{suffix}").unlink(missing_ok=True)
@@ -252,6 +252,19 @@ class Cache:
         cur = self._con.executemany("DELETE FROM files WHERE path = ?", [(p,) for p in paths])
         self._con.commit()
         return cur.rowcount
+
+    def rename(self, old: str, new: str) -> None:
+        """Move the result of a renamed file to its new path (not committed).
+
+        A rename keeps size and modification time, so the result stays valid. Any row already
+        stored under ``new`` belonged to a file that is gone, and is replaced.
+        """
+        con = self._con
+        con.execute("DELETE FROM files WHERE path = ?", (new,))
+        # pages reference files(path): check the key only once both tables are updated.
+        con.execute("PRAGMA defer_foreign_keys = ON")
+        con.execute("UPDATE files SET path = ? WHERE path = ?", (new, old))
+        con.execute("UPDATE pages SET path = ? WHERE path = ?", (new, old))
 
     # --- Store ---
 

@@ -1,5 +1,8 @@
 """Command-line interface."""
 
+import contextlib
+import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -8,7 +11,6 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -29,6 +31,20 @@ from pdf_triage_scanned.discover import Discovery, discover
 from pdf_triage_scanned.models import DocClass, DocumentResult, PageKind
 from pdf_triage_scanned.paths import DB_ENV_VAR, default_db_path, resolve_db_path
 from pdf_triage_scanned.report import Status, build_report, pct, plan_prune, write_csv
+from pdf_triage_scanned.tagging import (
+    MAX_NAME_CHARS,
+    MAX_PATH_CHARS,
+    Command,
+    Position,
+    Rename,
+    RenameLog,
+    RenamePlan,
+    apply_plan,
+    log_path,
+    plan_tag,
+    plan_undo,
+    plan_untag,
+)
 
 app = typer.Typer(
     name="pdftriage",
@@ -46,6 +62,29 @@ _MAX_LISTED = 20  # files listed per problem kind in the summary
 _COMMIT_SECONDS = 2.0  # save progress to the database at least this often
 
 FolderArg = Annotated[Path, typer.Argument(exists=True, help="Folder (or PDF file) to process.")]
+
+
+# rich.markup.escape is not enough for Windows paths: Rich reads any backslash before "[" as an
+# escape and drops it, so a tagged file C:\books\[SCN] a.pdf would print as C:\books[SCN] a.pdf.
+# Backslashes before a "[" that would start a style tag are doubled plus one (as Rich's escape
+# does); before any other "[" they get one more.
+_BRACKET = re.compile(r"(\\*)(\[(?:[a-z#/@][^[]*?\])?)")
+
+
+def _esc_bracket(match: re.Match[str]) -> str:
+    slashes, bracket = match.groups()
+    if len(bracket) > 1:
+        return f"{slashes}{slashes}\\{bracket}"
+    return f"{slashes}\\{bracket}" if slashes else bracket
+
+
+def _esc(text: str) -> str:
+    """Text to print verbatim inside markup."""
+    text = _BRACKET.sub(_esc_bracket, text)
+    # A final backslash would escape the closing tag that usually follows ("...{_esc(x)}[/]").
+    if text.endswith("\\") and not text.endswith("\\\\"):
+        text += "\\"
+    return text
 
 
 def _not_implemented(command: str) -> None:
@@ -82,9 +121,9 @@ _CLASS_STYLE = {
 
 def _print_result(result: DocumentResult, show_pages: bool) -> None:
     style = _CLASS_STYLE[result.doc_class]
-    out.print(f"[bold {style}]\\[{result.doc_class}][/] {escape(str(result.path))}")
+    out.print(f"[bold {style}]\\[{result.doc_class}][/] {_esc(str(result.path))}")
     if result.error:
-        out.print(f"  error: {escape(result.error)}")
+        out.print(f"  error: {_esc(result.error)}")
         return
 
     analyzed = sum(1 for p in result.pages if p.analyzed)
@@ -99,10 +138,10 @@ def _print_result(result: DocumentResult, show_pages: bool) -> None:
         f"level 1: {analyzed}/{result.page_count} pages ({mode})"
     )
     if result.producer or result.creator:
-        producer, creator = escape(result.producer or "-"), escape(result.creator or "-")
+        producer, creator = _esc(result.producer or "-"), _esc(result.creator or "-")
         out.print(f"  producer: {producer}  creator: {creator}")
     if result.scan_hint:
-        out.print(f"  scan software hint: {escape(result.scan_hint)}")
+        out.print(f"  scan software hint: {_esc(result.scan_hint)}")
 
     if show_pages:
         table = Table("page", "kind", "level 0", "image %", "visible", "invisible")
@@ -165,13 +204,13 @@ def _print_summary(
     if stats.errors:
         out.print(f"[red]Errors in this run ({len(stats.errors)}):[/]")
         for r in stats.errors[:_MAX_LISTED]:
-            out.print(f"  {escape(str(r.path))}: {escape(r.error or '')}")
+            out.print(f"  {_esc(str(r.path))}: {_esc(r.error or '')}")
         if len(stats.errors) > _MAX_LISTED:
             out.print(f"  ... and {len(stats.errors) - _MAX_LISTED} more")
     if stats.transient:
         out.print(f"[yellow]Not analyzed, retried next run ({len(stats.transient)}):[/]")
         for o in stats.transient[:_MAX_LISTED]:
-            out.print(f"  {escape(o.found.path)}: {escape(o.transient or '')}")
+            out.print(f"  {_esc(o.found.path)}: {_esc(o.transient or '')}")
     if found.cloud_only:
         out.print(
             f"[yellow]Skipped {len(found.cloud_only)} online-only (cloud) files; "
@@ -180,7 +219,7 @@ def _print_summary(
     if found.unreadable_dirs:
         out.print(f"[yellow]Could not read {len(found.unreadable_dirs)} folders:[/]")
         for d in found.unreadable_dirs[:_MAX_LISTED]:
-            out.print(f"  {escape(d)}")
+            out.print(f"  {_esc(d)}")
 
 
 def _files(n: int) -> str:
@@ -203,19 +242,19 @@ RecursiveOption = Annotated[
 def _open_cache(db: Path | None, *, create: bool = True) -> Cache:
     """Open the results database, printing where it is. Exits on error."""
     db_path, db_source = resolve_db_path(db)
-    out.print(f"Database: {escape(str(db_path))} [dim]({db_source})[/]")
+    out.print(f"Database: {_esc(str(db_path))} [dim]({db_source})[/]")
     if not create and not db_path.exists():
         err.print("[yellow]No results yet: run 'pdftriage analyze <folder>' first.[/]")
         raise typer.Exit(code=1)
     try:
         cache = Cache(db_path)
     except (CacheError, sqlite3.Error, OSError) as exc:
-        err.print(f"[red]Cannot open the database: {escape(str(exc))}[/]")
+        err.print(f"[red]Cannot open the database: {_esc(str(exc))}[/]")
         raise typer.Exit(code=2) from exc
     if cache.recreated_from is not None:
         err.print(
             f"[yellow]The database was made by another version of pdftriage (schema "
-            f"{escape(cache.recreated_from)}) and was recreated: files will be analyzed again.[/]"
+            f"{_esc(cache.recreated_from)}) and was recreated: files will be analyzed again.[/]"
         )
     return cache
 
@@ -336,7 +375,7 @@ def report(
         rep_ = build_report(cache, path, recursive=recursive)
 
     current = rep_.current()
-    out.print(f"Found {_files(len(rep_.rows))} in {escape(str(path))}.")
+    out.print(f"Found {_files(len(rep_.rows))} in {_esc(str(path))}.")
     table = Table("class", "files", "share", "pages", title="Report")
     for cls in DocClass:
         files = [c for c in current if c.doc_class is cls]
@@ -357,12 +396,12 @@ def report(
         out.print(
             f"[yellow]Not in the report: {_files(pending)} not analyzed yet, "
             f"{_files(len(outdated))} outdated (changed, or analyzed with other rules). "
-            f"Run 'pdftriage analyze {escape(str(path))}' to update.[/]"
+            f"Run 'pdftriage analyze {_esc(str(path))}' to update.[/]"
         )
     if cloud:
         out.print(
             f"[yellow]Not in the report: {_files(len(cloud))} online-only (cloud), not analyzed. "
-            f"Run 'pdftriage analyze --include-cloud {escape(str(path))}' to download and "
+            f"Run 'pdftriage analyze --include-cloud {_esc(str(path))}' to download and "
             "analyze them.[/]"
         )
 
@@ -370,7 +409,7 @@ def report(
     if errors and DocClass.ERR not in (list_classes or []):
         out.print(f"[red]Errors ({len(errors)}):[/]")
         for c in errors[:_MAX_LISTED]:
-            out.print(f"  {escape(c.path)}: {escape(c.error or '')}")
+            out.print(f"  {_esc(c.path)}: {_esc(c.error or '')}")
         if len(errors) > _MAX_LISTED:
             out.print(f"  ... and {len(errors) - _MAX_LISTED} more (see --csv)")
 
@@ -383,7 +422,7 @@ def report(
             else:
                 scanned, ocr = pct(c.scanned_pages, c), pct(c.ocr_pages, c)
                 detail = f"{c.page_count} pages, scanned {scanned or 0:g}%, ocr {ocr or 0:g}%"
-            out.print(f"  {escape(c.path)}  [dim]{escape(detail)}[/]")
+            out.print(f"  {_esc(c.path)}  [dim]{_esc(detail)}[/]")
 
     if rep_.discovery.unreadable_dirs:
         out.print(f"[yellow]Could not read {len(rep_.discovery.unreadable_dirs)} folders.[/]")
@@ -391,9 +430,9 @@ def report(
         try:
             n = write_csv(rep_, csv_file, delimiter)
         except OSError as exc:
-            err.print(f"[red]Cannot write {escape(str(csv_file))}: {escape(str(exc))}[/]")
+            err.print(f"[red]Cannot write {_esc(str(csv_file))}: {_esc(str(exc))}[/]")
             raise typer.Exit(code=2) from exc
-        out.print(f"Wrote {_files(n)} to {escape(str(csv_file))}.")
+        out.print(f"Wrote {_files(n)} to {_esc(str(csv_file))}.")
 
 
 @app.command()
@@ -424,7 +463,7 @@ def prune(
         verb = "exists" if len(plan.stale) == 1 else "exist"
         out.print(f"{_files(len(plan.stale))} no longer {verb}:")
         for p in plan.stale[:_MAX_LISTED]:
-            out.print(f"  {escape(p)}")
+            out.print(f"  {_esc(p)}")
         if len(plan.stale) > _MAX_LISTED:
             out.print(f"  ... and {len(plan.stale) - _MAX_LISTED} more")
         if not apply:
@@ -434,16 +473,170 @@ def prune(
         out.print(f"Deleted {_files(deleted)} from the database.")
 
 
-@app.command()
-def tag(path: FolderArg) -> None:
-    """Add a class tag to file names (preview by default)."""
-    _not_implemented("tag")
+ApplyOption = Annotated[
+    bool, typer.Option("--apply", help="Rename the files. Without it, only shows the renames.")
+]
+ShowAllOption = Annotated[
+    bool, typer.Option("--show-all", help=f"List every rename, not only the first {_MAX_LISTED}.")
+]
+
+
+def _shown(path: str, base: Path | None) -> str:
+    """``path`` relative to the folder given, if it is under it."""
+    if base is not None:
+        root = base.resolve()
+        folder = root if root.is_dir() else root.parent
+        try:
+            return _esc(os.path.relpath(path, folder))
+        except ValueError:  # another drive
+            pass
+    return _esc(path)
+
+
+def _common_folder(renames: list[Rename]) -> Path | None:
+    """Deepest folder holding every file of ``renames``, to show shorter paths."""
+    try:
+        return Path(os.path.commonpath([os.path.dirname(r.old) for r in renames]))
+    except ValueError:  # none, or on different drives
+        return None
+
+
+def _list_renames(renames: list[Rename], base: Path | None, limit: int | None) -> None:
+    for r in renames[:limit]:
+        out.print(f"  {_shown(r.old, base)}  [dim]->[/]  {_esc(os.path.basename(r.new))}")
+    if limit is not None and len(renames) > limit:
+        out.print(f"  ... and {len(renames) - limit} more (--show-all lists them)")
+
+
+def _print_plan(plan: RenamePlan, base: Path | None, show_all: bool) -> None:
+    limit = None if show_all else _MAX_LISTED
+    if plan.renames:
+        out.print(f"{_files(len(plan.renames))} to rename:")
+        _list_renames(plan.renames, base, limit)
+    for label, skipped in (
+        ("Skipped, another file already has the new name", plan.collisions),
+        (f"Skipped, the name would pass {MAX_NAME_CHARS} characters or the path "
+         f"{MAX_PATH_CHARS}", plan.too_long),
+        ("Skipped, no longer there (moved or renamed since)", plan.missing),
+    ):  # fmt: skip
+        if skipped:
+            out.print(f"[yellow]{label} ({len(skipped)}):[/]")
+            _list_renames(skipped, base, limit)
+
+
+def _apply(
+    plan: RenamePlan, log: RenameLog, command: Command, cache: Cache | None, base: Path | None
+) -> None:
+    try:
+        applied = apply_plan(plan, log, command, cache)
+    except OSError as exc:  # the log cannot be written
+        err.print(f"[red]Cannot write the rename log {_esc(str(log.path))}: {_esc(str(exc))}[/]")
+        raise typer.Exit(code=2) from exc
+    out.print(f"Renamed {_files(len(applied.done))}. Log: {_esc(str(log.path))}")
+    if applied.collisions:
+        out.print(f"[yellow]Skipped, the new name was taken ({len(applied.collisions)}):[/]")
+        _list_renames(applied.collisions, base, _MAX_LISTED)
+    if applied.failed:
+        out.print(f"[red]Could not rename ({len(applied.failed)}):[/]")
+        for r, reason in applied.failed[:_MAX_LISTED]:
+            out.print(f"  {_shown(r.old, base)}: {_esc(reason)}")
+    if applied.done and command is not Command.UNDO:
+        out.print("To undo: pdftriage untag --undo --apply")
+    if applied.failed and command is Command.UNDO:
+        out.print("[yellow]Run 'pdftriage untag --undo --apply' again to retry them.[/]")
 
 
 @app.command()
-def untag(path: FolderArg) -> None:
-    """Remove class tags from file names."""
-    _not_implemented("untag")
+def tag(
+    path: FolderArg,
+    apply: ApplyOption = False,
+    position: Annotated[
+        Position,
+        typer.Option("--position", help="Where the tag goes: '[SCN] title' or 'title [SCN]'."),
+    ] = Position.PREFIX,
+    detail: Annotated[
+        bool, typer.Option("--detail", help="Mixed files show their share of image pages: [MIX40].")
+    ] = False,
+    recursive: RecursiveOption = True,
+    db: DbOption = None,
+    show_all: ShowAllOption = False,
+) -> None:
+    """Add the class tag to file names: [SCN] title.pdf. Only shows the renames unless --apply.
+
+    A tag already there is replaced, never doubled. Only files with a current result are
+    tagged: run 'analyze' first. Every rename is logged and can be undone with 'untag --undo'.
+    """
+    with _open_cache(db, create=False) as cache:
+        plan = plan_tag(cache, path, recursive=recursive, position=position, detail=detail)
+        _print_plan(plan, path, show_all)
+        if plan.unchanged:
+            out.print(f"{_files(plan.unchanged)} already tagged.")
+        if plan.not_current:
+            out.print(
+                f"[yellow]Not tagged: {_files(plan.not_current)} not analyzed yet or changed "
+                f"since. Run 'pdftriage analyze {_esc(str(path))}' first.[/]"
+            )
+        if not plan.renames:
+            out.print("Nothing to rename.")
+        elif not apply:
+            out.print("[yellow]Preview only: run again with --apply to rename.[/]")
+        else:
+            _apply(plan, RenameLog(log_path(cache.path)), Command.TAG, cache, path)
+
+
+@app.command()
+def untag(
+    path: Annotated[
+        Path | None,
+        typer.Argument(exists=True, help="Folder (or PDF file) whose tags to remove."),
+    ] = None,
+    undo: Annotated[
+        bool,
+        typer.Option(
+            "--undo", help="Revert the last 'tag' or 'untag' run from the log (no folder)."
+        ),
+    ] = False,
+    apply: ApplyOption = False,
+    recursive: RecursiveOption = True,
+    db: DbOption = None,
+    show_all: ShowAllOption = False,
+) -> None:
+    """Remove class tags from file names, or undo the last renames. Only shows them unless --apply.
+
+    Without --undo, any tag is removed, whoever added it. Repeat --undo to go further back.
+    """
+    if undo == (path is not None):
+        err.print("[red]Give a folder, or --undo (which takes no folder).[/]")
+        raise typer.Exit(code=2)
+    db_path, db_source = resolve_db_path(db)
+    out.print(f"Database: {_esc(str(db_path))} [dim]({db_source})[/]")
+    log = RenameLog(log_path(db_path))
+    base = path
+    if undo:
+        plan = plan_undo(log)
+        if plan.run is None:
+            out.print(f"Nothing to undo in {_esc(str(log.path))}.")
+            return
+        again = ", what an earlier --undo left" if plan.partly_undone else ""
+        out.print(f"Undoing run {plan.run}{again}.")
+        base = _common_folder(plan.renames + plan.skipped)
+        if base is not None:
+            out.print(f"Folder: {_esc(str(base))}")
+    else:
+        assert path is not None
+        plan = plan_untag(path, recursive=recursive)
+    _print_plan(plan, base, show_all)
+    if undo and plan.skipped:
+        out.print("[yellow]Skipped files are not tried again by a later --undo.[/]")
+    if not plan.renames and not (undo and plan.skipped):
+        out.print("Nothing to rename.")
+        return
+    if not apply:
+        out.print("[yellow]Preview only: run again with --apply to rename.[/]")
+        return
+    # Results follow the files, if there are any: untag never creates the database.
+    with Cache(db_path) if db_path.exists() else contextlib.nullcontext() as cache:
+        _apply(plan, log, Command.UNDO if undo else Command.UNTAG, cache, base)
 
 
 @config_app.command("show")

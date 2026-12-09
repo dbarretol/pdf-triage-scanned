@@ -47,8 +47,11 @@ def test_every_sample_is_classified(sample_pdfs: dict[str, Path], case: str, ful
     [
         (pdf_factory.make_text_under_scans, DocClass.OCR),  # text hidden by the scan on top
         (pdf_factory.make_text_under_watermark, DocClass.TXT),  # translucent: hides nothing
+        (pdf_factory.make_text_under_repeated_image, DocClass.TXT),  # decoration: hides nothing
+        (pdf_factory.make_text_under_faded_image, DocClass.TXT),  # /ca 0.5: hides nothing
+        (pdf_factory.make_text_under_scans_faded_mark, DocClass.OCR),  # only the mark is faded
     ],
-    ids=["under_scan", "under_watermark"],
+    ids=["under_scan", "under_watermark", "under_repeated", "under_faded", "faded_mark"],
 )
 def test_text_drawn_under_a_page_image(
     tmp_path: Path, builder: Callable[[Path], None], expected: DocClass

@@ -170,6 +170,59 @@ def make_text_under_watermark(path: Path) -> None:
     doc.save(path, deflate=True)
 
 
+def _plain_image(serial: int) -> pymupdf.Pixmap:
+    """A small light-gray image without alpha, different for each ``serial``."""
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 260), False)
+    pix.clear_with(200)
+    pix.set_pixel(serial, serial, (0, 0, 0))
+    return pix
+
+
+def make_text_under_repeated_image(path: Path) -> None:
+    """6 native text pages with the same opaque full-page image drawn on top of the text.
+
+    An image repeated on several pages is decoration, not a scan: it hides no OCR layer.
+    """
+    doc = pymupdf.open()
+    xref = 0
+    for _ in range(6):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        _write_text(page)
+        if xref:
+            page.insert_image(page.rect, xref=xref)
+        else:
+            xref = page.insert_image(page.rect, pixmap=_plain_image(0))
+    doc.save(path, deflate=True)
+
+
+def make_text_under_faded_image(path: Path) -> None:
+    """5 native text pages with a full-page image on top, made translucent by the graphics
+    state (fill opacity ``/ca 0.5``) instead of a mask of its own: a watermark."""
+    doc = pymupdf.open()
+    for i in range(5):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        _write_text(page)
+        page.insert_image(page.rect, pixmap=_plain_image(i))
+        stream = page.get_contents()[-1]  # the one drawing the image
+        doc.update_stream(stream, b"q /Fade gs " + (doc.xref_stream(stream) or b"") + b" Q")
+        kind, value = doc.xref_get_key(page.xref, "Resources")
+        if kind == "xref":
+            doc.xref_set_key(int(value.split()[0]), "ExtGState", "<</Fade<</ca 0.5/CA 0.5>>>>")
+        else:
+            doc.xref_set_key(page.xref, "Resources/ExtGState", "<</Fade<</ca 0.5/CA 0.5>>>>")
+    doc.save(path, deflate=True)
+
+
+def make_text_under_scans_faded_mark(path: Path) -> None:
+    """Like ``make_text_under_scans``, plus a translucent box drawn over each scan: the page
+    has a fill opacity below 1, but the scan itself is opaque and still hides the text."""
+    make_text_under_scans(path)
+    doc = pymupdf.open(path)
+    for page in doc:
+        page.draw_rect(pymupdf.Rect(40, 40, 140, 80), fill=(1, 0, 0), fill_opacity=0.5)
+    doc.save(path, incremental=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+
+
 BLANK_FILLER_PAGES = [3, 7, 11, 15]
 
 

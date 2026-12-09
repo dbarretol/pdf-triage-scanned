@@ -31,6 +31,21 @@ pdftriage tag     <folder>   # preview renames; add --apply to rename
 pdftriage untag   <folder>   # remove tags
 ```
 
+Currently only `analyze <file.pdf>` works, on a single file:
+
+```
+pdftriage analyze book.pdf            # class and page counts
+pdftriage analyze book.pdf --pages    # plus one row per page
+pdftriage analyze book.pdf --full     # detailed check of every page (slower)
+```
+
+### How it decides
+
+1. **Level 0** – every page: reads only the page's font and image lists.
+2. **Level 1** – pages that look scanned or doubtful, plus a control sample of ~10 "text" pages: measures real image coverage and visible / invisible (OCR) text.
+3. **Escalation** – if the control sample contradicts level 0, every page gets level 1.
+4. **Document class** – ≥ 95 % of non-empty pages of one kind gives a pure class; otherwise `[MIX]`.
+
 ## Development
 
 ```

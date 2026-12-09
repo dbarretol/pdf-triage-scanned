@@ -89,6 +89,30 @@ def make_mostly_text(path: Path) -> None:
     doc.save(path, deflate=True)
 
 
+HIDDEN_SCAN_PAGES = list(range(12, 20))
+
+
+def make_hidden_scans(path: Path) -> None:
+    """20 pages; 12-19 are low-resolution scans that also carry a font (a stray page number).
+
+    Level 0 sees fonts and no page-sized image, so it calls them text: only the control
+    sample and escalation can find them.
+    """
+    doc = pymupdf.open()
+    src = pymupdf.open()
+    _write_text(src.new_page(width=PAGE_W, height=PAGE_H))
+    lowres = src[0].get_pixmap(dpi=10, colorspace=pymupdf.csGRAY)
+    src.close()
+    for i in range(20):
+        if i in HIDDEN_SCAN_PAGES:
+            page = doc.new_page(width=PAGE_W, height=PAGE_H)
+            page.insert_image(page.rect, pixmap=lowres)
+            page.insert_text((PAGE_W / 2, PAGE_H - 30), str(i + 1), fontsize=9)
+        else:
+            _add_text_page(doc)
+    doc.save(path, deflate=True)
+
+
 def make_empty(path: Path) -> None:
     doc = pymupdf.open()
     doc.new_page(width=PAGE_W, height=PAGE_H)
@@ -119,6 +143,7 @@ BUILDERS: dict[str, Callable[[Path], None]] = {
     "ocr": make_ocr,
     "mixed": make_mixed,
     "mostly_text": make_mostly_text,
+    "hidden_scans": make_hidden_scans,
     "empty": make_empty,
     "corrupt": make_corrupt,
     "encrypted": make_encrypted,

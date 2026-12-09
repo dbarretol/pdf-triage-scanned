@@ -5,7 +5,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from tests.pdf_factory import ENCRYPTED_PASSWORD
+from tests.pdf_factory import ENCRYPTED_PASSWORD, HIDDEN_SCAN_PAGES
 
 
 def _has_fonts(doc: pymupdf.Document, pno: int) -> bool:
@@ -52,6 +52,13 @@ def test_mostly_text_has_one_scanned_page(sample_pdfs: dict[str, Path]) -> None:
     with pymupdf.open(sample_pdfs["mostly_text"]) as doc:
         scanned = [pno for pno in range(doc.page_count) if not _has_fonts(doc, pno)]
         assert scanned == [23]
+
+
+def test_hidden_scans_fool_level0(sample_pdfs: dict[str, Path]) -> None:
+    with pymupdf.open(sample_pdfs["hidden_scans"]) as doc:
+        for pno in range(doc.page_count):
+            assert _has_fonts(doc, pno)  # every page has a font...
+        assert [pno for pno in range(doc.page_count) if _has_images(doc, pno)] == HIDDEN_SCAN_PAGES
 
 
 def test_empty(sample_pdfs: dict[str, Path]) -> None:

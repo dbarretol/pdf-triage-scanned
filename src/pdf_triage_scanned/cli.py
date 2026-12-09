@@ -349,13 +349,21 @@ def report(
     )  # fmt: skip
     out.print(table)
 
-    pending = rep_.with_status(Status.NOT_ANALYZED)
+    not_analyzed = rep_.with_status(Status.NOT_ANALYZED)
+    cloud = [r for r in not_analyzed if r.found.cloud_only]
+    pending = len(not_analyzed) - len(cloud)
     outdated = rep_.with_status(Status.OUTDATED)
     if pending or outdated:
         out.print(
-            f"[yellow]Not in the report: {_files(len(pending))} not analyzed yet, "
+            f"[yellow]Not in the report: {_files(pending)} not analyzed yet, "
             f"{_files(len(outdated))} outdated (changed, or analyzed with other rules). "
             f"Run 'pdftriage analyze {escape(str(path))}' to update.[/]"
+        )
+    if cloud:
+        out.print(
+            f"[yellow]Not in the report: {_files(len(cloud))} online-only (cloud), not analyzed. "
+            f"Run 'pdftriage analyze --include-cloud {escape(str(path))}' to download and "
+            "analyze them.[/]"
         )
 
     errors = rep_.current(DocClass.ERR)
@@ -413,7 +421,8 @@ def prune(
         if not plan.stale:
             out.print("Nothing to prune.")
             return
-        out.print(f"{_files(len(plan.stale))} no longer exist:")
+        verb = "exists" if len(plan.stale) == 1 else "exist"
+        out.print(f"{_files(len(plan.stale))} no longer {verb}:")
         for p in plan.stale[:_MAX_LISTED]:
             out.print(f"  {escape(p)}")
         if len(plan.stale) > _MAX_LISTED:

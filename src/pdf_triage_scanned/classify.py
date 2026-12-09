@@ -217,14 +217,16 @@ def level1_page(
     *,
     images: Sequence[DrawnImage] | None = None,
     exclude: Collection[int] = (),
+    text: tuple[int, int] | None = None,
 ) -> PageResult:
     """Detailed verdict: real image coverage and amount of (in)visible text.
 
     Images in ``exclude`` (repeated on several pages: backgrounds, frames,
     blank fillers, logos) do not count as coverage: a scan never repeats an image.
+    ``text`` is a (visible, invisible) count already made for this page, to skip recounting.
     """
     coverage = image_coverage(page, images, exclude)
-    visible, invisible = count_text(page)
+    visible, invisible = text if text is not None else count_text(page)
     total = visible + invisible
 
     if total < th.min_text_chars:
@@ -314,7 +316,11 @@ def _analyze_pages(
     repeated = {xref for xref, n in uses.items() if n >= _MIN_REPEATS}
     for pno, imgs in images.items():
         if any(x in repeated for x, _ in imgs):
-            results[pno] = level1_page(doc[pno], level0[pno], th, images=imgs, exclude=repeated)
+            first = results[pno]  # only the coverage changes: reuse its text count
+            results[pno] = level1_page(
+                doc[pno], level0[pno], th, images=imgs, exclude=repeated,
+                text=(first.visible_chars or 0, first.invisible_chars or 0),
+            )  # fmt: skip
 
     pages = [
         results.get(pno) or PageResult(number=pno, level0=v, kind=PageKind.TEXT)

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner, Result
 
 from pdf_triage_scanned import __version__, cli
@@ -29,8 +30,8 @@ def test_help_lists_commands() -> None:
         assert command in result.stdout
 
 
-def test_stub_commands_fail_cleanly(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["tag", str(tmp_path)])
+def test_stub_commands_fail_cleanly() -> None:
+    result = runner.invoke(app, ["config", "show"])
     assert result.exit_code == 1
 
 
@@ -225,3 +226,79 @@ def test_prune_preview_then_apply(library: Path) -> None:
     result = runner.invoke(app, ["prune", "--apply"])
     assert "Deleted 1 file from the database." in result.stdout
     assert "Nothing to prune." in runner.invoke(app, ["prune"]).stdout
+
+
+# --- Tag and untag -------------------------------------------------------------------------
+
+
+def test_tag_needs_results(library: Path) -> None:
+    result = runner.invoke(app, ["tag", str(library)])
+    assert result.exit_code == 1
+    assert "run 'pdftriage analyze <folder>' first" in result.output
+
+
+def test_tag_preview_apply_and_undo(library: Path, isolated_db: Path) -> None:
+    _analyze(str(library))
+    before = sorted(p.name for p in library.rglob("*.pdf"))
+
+    result = runner.invoke(app, ["tag", str(library)])
+    assert result.exit_code == 0, result.output
+    assert "14 files to rename:" in result.stdout
+    assert "sub/more.pdf  ->  [TXT] more.pdf".replace("/", os.sep) in result.stdout
+    assert "Preview only" in result.stdout
+    assert sorted(p.name for p in library.rglob("*.pdf")) == before  # nothing renamed
+
+    result = runner.invoke(app, ["tag", str(library), "--apply"])
+    assert result.exit_code == 0, result.output
+    assert "Renamed 14 files." in result.stdout
+    assert (library / "sub" / "[SCN] scan.pdf").exists()
+    assert (isolated_db.parent / "renames.jsonl").exists()
+
+    result = runner.invoke(app, ["tag", str(library)])
+    assert "14 files already tagged." in result.stdout
+    assert "Nothing to rename." in result.stdout
+    report = runner.invoke(app, ["report", str(library)])
+    assert "Not in the report" not in report.stdout  # results followed the renames
+    listed = runner.invoke(app, ["report", str(library), "-l", "SCN"]).stdout
+    assert str((library / "sub" / "[SCN] scan.pdf").resolve()) in listed  # backslash kept
+
+    result = runner.invoke(app, ["untag", "--undo"])
+    assert "Undoing run" in result.stdout and "Preview only" in result.stdout
+    assert f"Folder: {library.resolve()}" in result.stdout
+    assert "  [SCN] scanned.pdf  ->  scanned.pdf" in result.stdout  # relative to it
+    result = runner.invoke(app, ["untag", "--undo", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert "Renamed 14 files." in result.stdout
+    assert sorted(p.name for p in library.rglob("*.pdf")) == before
+    assert "Nothing to undo" in runner.invoke(app, ["untag", "--undo"]).stdout
+
+
+def test_untag_folder(library: Path) -> None:
+    (library / "[SCN] old tag.pdf").write_bytes(b"%PDF-1.4")
+    result = runner.invoke(app, ["untag", str(library), "--apply"])  # no database needed
+    assert result.exit_code == 0, result.output
+    assert "Renamed 1 file." in result.stdout
+    assert (library / "old tag.pdf").exists()
+
+
+@pytest.mark.parametrize("args", [[], ["--undo", "."]])
+def test_untag_needs_folder_or_undo(args: list[str]) -> None:
+    result = runner.invoke(app, ["untag", *args])
+    assert result.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "C:\\books\\[SCN] a.pdf",
+        "C:\\books\\[bold] a.pdf",
+        "C:\\books\\\\[x] [y] \\[Z]",
+        "[MIX40] plain [red]not a style[/]",
+        "folder\\",
+        "a:smile:b",
+    ],
+)
+def test_paths_print_verbatim(text: str) -> None:
+    console = Console(record=True, width=200, emoji=False)
+    console.print(f"[dim]>[/] {cli._esc(text)}[dim] <[/]")  # a tag right after, as in cli
+    assert console.export_text() == f"> {text} <\n"

@@ -12,7 +12,7 @@ Command-line tool that batch-classifies PDF files by how their content is stored
 
 Designed for large collections (thousands of PDFs): it inspects page resources instead of rendering pages, runs in parallel, and caches results so later runs only process new or changed files.
 
-> **Status:** early development. Not usable yet.
+> **Status:** early development. Classifying, reporting and tagging work; the settings file (`config`) does not exist yet.
 
 ## Install
 
@@ -29,10 +29,10 @@ pdftriage analyze <folder>   # classify PDFs (never modifies files)
 pdftriage report  <folder>   # summary / CSV export
 pdftriage prune              # forget results of deleted or moved files
 pdftriage tag     <folder>   # preview renames; add --apply to rename
-pdftriage untag   <folder>   # remove tags
+pdftriage untag   <folder>   # remove tags; --undo reverts the last renames
 ```
 
-Currently `analyze`, `report` and `prune` work; `tag` and `untag` are not implemented yet.
+Only `config` is not implemented yet.
 
 ```
 pdftriage analyze D:\Books                 # every PDF in the folder and its subfolders
@@ -76,6 +76,27 @@ error and analysis date. With `--delimiter ";"` decimals use a comma.
 Results of deleted or moved files stay in the database until you run
 `pdftriage prune [folder]`. It only shows them; `--apply` deletes them. Results on a drive or
 network share that is not connected right now are always kept.
+
+### Tag
+
+```
+pdftriage tag D:\Books                     # preview: lists the renames, changes nothing
+pdftriage tag D:\Books --apply             # [SCN] Physics 1960.pdf
+pdftriage tag D:\Books --position suffix   # Physics 1960 [SCN].pdf
+pdftriage tag D:\Books --detail            # mixed files show their share of image pages: [MIX40]
+pdftriage untag D:\Books --apply           # remove the tags
+pdftriage untag --undo --apply             # revert the last tag or untag run (repeat to go back)
+```
+
+- Only files with a current result are tagged: run `analyze` first (and again after changing
+  files). Running `tag` again replaces the tag, it never adds a second one; switching between
+  prefix and suffix moves it.
+- A rename never overwrites a file. It is skipped and reported when another file already has the
+  new name, when the name would pass 255 characters, or when the path would pass 259 characters
+  (the limit of Explorer and many programs). Locked files are reported too.
+- Every rename is written to `renames.jsonl`, next to the database, so `untag --undo` can revert
+  it. Results in the database follow the renamed files: no need to analyze again.
+- `untag <folder>` removes any tag in the file names, whoever added it.
 
 ### How it decides
 

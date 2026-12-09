@@ -106,9 +106,6 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   those files before going back to an earlier run. Files moved or renamed by hand since are
   skipped for good.
 - `untag <folder>` removes any tag in the file names, whoever added it.
-- If `untag --undo` cannot rename a file (locked by another program), run it again: it retries
-  those files before going back to an earlier run. Files moved or renamed by hand since are
-  skipped for good.
 
 ### Settings
 

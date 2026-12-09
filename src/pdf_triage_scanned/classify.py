@@ -27,7 +27,7 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 # Bump when the classification rules change (code, not thresholds): cached results made by
 # other rules are then analyzed again. Threshold changes are caught by classifier_id().
-CLASSIFIER_VERSION = 3
+CLASSIFIER_VERSION = 4
 
 
 def classifier_id(th: Thresholds = DEFAULT_THRESHOLDS) -> str:
@@ -198,15 +198,55 @@ def image_coverage(
     return min(1.0, union_area(boxes) / page_area)
 
 
-def count_text(page: pymupdf.Page) -> tuple[int, int]:
-    """Non-whitespace characters on the page: (visible, invisible)."""
+def _opaque_covers(page: pymupdf.Page, min_share: float) -> list[tuple[int, pymupdf.Rect]]:
+    """Opaque images covering at least ``min_share`` of the page: (drawing order, rect).
+
+    The order is the same sequence number ``get_texttrace`` gives each text span.
+    Images with a transparency mask are left out: they do not hide what is under them.
+    """
+    page_area = abs(page.rect)
+    masked = {
+        tuple(round(v, 1) for v in info["bbox"])
+        for info in page.get_image_info()
+        if info.get("has-mask")
+    }
+    covers: list[tuple[int, pymupdf.Rect]] = []
+    for seqno, (kind, box) in enumerate(page.get_bboxlog()):
+        if "image" not in kind or tuple(round(v, 1) for v in box) in masked:
+            continue
+        rect = pymupdf.Rect(box) & page.rect
+        if page_area > 0 and abs(rect) >= min_share * page_area:
+            covers.append((seqno, rect))
+    return covers
+
+
+def count_text(page: pymupdf.Page, cover_share: float | None = None) -> tuple[int, int]:
+    """Non-whitespace characters on the page: (visible, invisible).
+
+    With ``cover_share``, text drawn *before* an opaque image that covers that share of the
+    page and lies under it is hidden by the image, so it counts as invisible. Some OCR tools
+    put their text layer there instead of using invisible text.
+    """
     visible = invisible = 0
+    shown: list[tuple[int, pymupdf.Point, int]] = []  # visible spans: (seqno, center, chars)
     for span in page.get_texttrace():
         n = sum(1 for ch in span["chars"] if ch[0] >= 0 and not chr(ch[0]).isspace())
         if span["type"] == _INVISIBLE_RENDER_MODE or span.get("opacity", 1.0) == 0:
             invisible += n
         else:
             visible += n
+            if n:
+                x0, y0, x1, y1 = span["bbox"]
+                shown.append((span["seqno"], pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2), n))
+    if cover_share is not None and visible:
+        covers = _opaque_covers(page, cover_share)
+        if covers:
+            hidden = sum(
+                n
+                for seqno, center, n in shown
+                if any(seqno < order and center in rect for order, rect in covers)
+            )
+            visible, invisible = visible - hidden, invisible + hidden
     return visible, invisible
 
 
@@ -223,10 +263,16 @@ def level1_page(
 
     Images in ``exclude`` (repeated on several pages: backgrounds, frames,
     blank fillers, logos) do not count as coverage: a scan never repeats an image.
-    ``text`` is a (visible, invisible) count already made for this page, to skip recounting.
+    Text hidden under a page-sized image counts as invisible (see ``count_text``).
+    ``text`` is a (visible, invisible) count already made for this page, to skip recounting:
+    the hidden text does not depend on ``exclude``.
     """
     coverage = image_coverage(page, images, exclude)
-    visible, invisible = text if text is not None else count_text(page)
+    if text is None:
+        # Only a page-sized image can hide a page's worth of text: skip the extra pass otherwise.
+        share = th.scan_coverage if coverage >= th.scan_coverage else None
+        text = count_text(page, share)
+    visible, invisible = text
     total = visible + invisible
 
     if total < th.min_text_chars:

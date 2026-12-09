@@ -22,12 +22,12 @@ def test_version() -> None:
 def test_help_lists_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    for command in ("analyze", "report", "tag", "untag", "config"):
+    for command in ("analyze", "report", "prune", "tag", "untag", "config"):
         assert command in result.stdout
 
 
 def test_stub_commands_fail_cleanly(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["report", str(tmp_path)])
+    result = runner.invoke(app, ["tag", str(tmp_path)])
     assert result.exit_code == 1
 
 
@@ -145,3 +145,47 @@ def test_old_database_is_recreated(library: Path, isolated_db: Path) -> None:
     result = _analyze(str(library))
     assert "was recreated" in result.output
     assert "13 to analyze, 0 already cached." in result.stdout
+
+
+# --- report and prune ---------------------------------------------------------------------
+
+
+def test_report_needs_results(library: Path, isolated_db: Path) -> None:
+    result = runner.invoke(app, ["report", str(library)])
+    assert result.exit_code == 1
+    assert "No results yet" in result.output
+    assert not isolated_db.exists()  # report never creates the database
+
+
+def test_report_after_analyze(library: Path, tmp_path: Path) -> None:
+    _analyze(str(library))
+    (library / "new.pdf").write_bytes((library / "text.pdf").read_bytes())
+    csv_file = tmp_path / "out" / "report.csv"
+    result = runner.invoke(
+        app, ["report", str(library), "-l", "SCN", "--csv", str(csv_file), "--delimiter", ";"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Found 14 files in" in result.stdout
+    assert "1 file not analyzed yet, 0 files outdated" in result.stdout
+    assert "Errors (3):" in result.stdout  # corrupt, empty, encrypted
+    assert "SCN files (3):" in result.stdout  # scanned, stamped_scans, sub/scan
+    assert "Wrote 14 files" in result.stdout
+    lines = csv_file.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0].startswith("path;name;status;class;pages")
+    assert len(lines) == 15
+
+
+def test_prune_preview_then_apply(library: Path) -> None:
+    _analyze(str(library))
+    (library / "sub" / "more.pdf").unlink()
+    result = runner.invoke(app, ["prune"])
+    assert result.exit_code == 0, result.output
+    assert "1 file no longer exist" in result.stdout
+    assert "Preview only" in result.stdout
+
+    result = runner.invoke(app, ["prune", str(library / "elsewhere")])
+    assert "Nothing to prune." in result.stdout  # outside the folder given
+
+    result = runner.invoke(app, ["prune", "--apply"])
+    assert "Deleted 1 file from the database." in result.stdout
+    assert "Nothing to prune." in runner.invoke(app, ["prune"]).stdout

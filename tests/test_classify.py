@@ -14,7 +14,7 @@ from pdf_triage_scanned.classify import (
     union_area,
 )
 from pdf_triage_scanned.models import DocClass, Level0, PageKind, PageResult, Thresholds
-from tests.pdf_factory import HIDDEN_SCAN_PAGES
+from tests.pdf_factory import HIDDEN_SCAN_PAGES, PAGE_H, PAGE_W, SAMPLE_TEXT
 
 EXPECTED = {
     "text": DocClass.TXT,
@@ -229,3 +229,42 @@ def test_aggregate_thresholds_are_configurable() -> None:
     pages = _pages(text=90, scanned=10)
     assert aggregate(pages) is DocClass.MIX
     assert aggregate(pages, Thresholds(pure_class=0.9)) is DocClass.TXT
+
+
+def _shared_resources_pdf(path: Path, inherited: bool) -> None:
+    """20 text pages that all use one /Resources object, set on each page or inherited."""
+    doc = pymupdf.open()
+    for _ in range(20):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        page.insert_text((72, 72), SAMPLE_TEXT, fontsize=10)
+    shared = doc.xref_get_key(doc[0].xref, "Resources")[1]
+    for page in doc:
+        if inherited:
+            doc.xref_set_key(page.xref, "Resources", "null")
+        else:
+            doc.xref_set_key(page.xref, "Resources", shared)
+    if inherited:
+        root_pages = doc.xref_get_key(doc.pdf_catalog(), "Pages")[1]
+        doc.xref_set_key(int(root_pages.split()[0]), "Resources", shared)
+    doc.save(path)
+
+
+@pytest.mark.parametrize("inherited", [False, True], ids=["shared", "inherited"])
+def test_level0_once_per_shared_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inherited: bool
+) -> None:
+    """InDesign-style files list every font on every page: level 0 must not repeat the scan."""
+    path = tmp_path / "shared.pdf"
+    _shared_resources_pdf(path, inherited)
+    calls = 0
+    real = pymupdf.Document.get_page_fonts
+
+    def counting(self: pymupdf.Document, *args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pymupdf.Document, "get_page_fonts", counting)
+    result = classify(path)
+    assert result.doc_class is DocClass.TXT
+    assert calls == 1

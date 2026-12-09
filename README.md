@@ -27,11 +27,12 @@ uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
 ```
 pdftriage analyze <folder>   # classify PDFs (never modifies files)
 pdftriage report  <folder>   # summary / CSV export
+pdftriage prune              # forget results of deleted or moved files
 pdftriage tag     <folder>   # preview renames; add --apply to rename
 pdftriage untag   <folder>   # remove tags
 ```
 
-Currently `analyze` works; the other commands are not implemented yet.
+Currently `analyze`, `report` and `prune` work; `tag` and `untag` are not implemented yet.
 
 ```
 pdftriage analyze D:\Books                 # every PDF in the folder and its subfolders
@@ -54,10 +55,31 @@ modification time) are analyzed again: an interrupted run continues where it sto
   skipped and retried on the next run. OneDrive online-only files are skipped so they are not
   downloaded; `--include-cloud` analyzes them too.
 
+### Report
+
+```
+pdftriage report D:\Books                       # files and pages per class
+pdftriage report D:\Books -l SCN -l MIX         # also list the files of these classes
+pdftriage report D:\Books --csv books.csv       # one line per file
+pdftriage report D:\Books --csv books.csv --delimiter ";"   # for Excel in Spanish
+```
+
+`report` never opens a PDF: it lists the folder as it is today and reads the database.
+Files not analyzed yet, or changed since, are counted apart (run `analyze` to update them).
+The CSV is UTF-8 with BOM and has, per file: path, status, class, page counts by kind,
+`scanned_pct` / `ocr_pct` (share of non-empty pages), producer, creator, scan software hint,
+error and analysis date. With `--delimiter ";"` decimals use a comma.
+
+### Prune
+
+Results of deleted or moved files stay in the database until you run
+`pdftriage prune [folder]`. It only shows them; `--apply` deletes them. Results on a drive or
+network share that is not connected right now are always kept.
+
 ### How it decides
 
 1. **Level 0** – every page: reads only the page's font and image lists.
-2. **Level 1** – pages that look scanned or doubtful, plus a control sample of ~10 "text" pages: measures real image coverage and visible / invisible (OCR) text. A page covered by an image needs a page's worth of visible text (300 characters) to count as text: a stamp, footer or page number over a scan does not make it searchable.
+2. **Level 1** – pages that look scanned or doubtful, plus a control sample of ~10 "text" pages: measures real image coverage and visible / invisible (OCR) text. A page covered by an image needs a page's worth of visible text (200 characters) to count as text: a stamp, footer or page number over a scan does not make it searchable.
 3. **Escalation** – if the control sample contradicts level 0, every page gets level 1.
 4. **Document class** – ≥ 95 % of non-empty pages of one kind gives a pure class; otherwise `[MIX]`.
 

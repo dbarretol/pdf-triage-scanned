@@ -12,7 +12,7 @@ Command-line tool that batch-classifies PDF files by how their content is stored
 
 Designed for large collections (thousands of PDFs): it inspects page resources instead of rendering pages, runs in parallel, and caches results so later runs only process new or changed files.
 
-> **Status:** early development. Classifying, reporting and tagging work; the settings file (`config`) does not exist yet.
+> **Status:** 1.0. Classifying, reporting, tagging and settings work on Windows; Linux and macOS should work but are not tested.
 
 ## Install
 
@@ -20,7 +20,11 @@ Requires [uv](https://docs.astral.sh/uv/).
 
 ```
 uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
+uv tool upgrade pdf-triage-scanned     # later, to update
 ```
+
+This puts the `pdftriage` command on your PATH (run `uv tool update-shell` once if it is not
+found). Nothing else is needed: no OCR engine, no system libraries.
 
 ## Usage
 
@@ -30,9 +34,10 @@ pdftriage report  <folder>   # summary / CSV export
 pdftriage prune              # forget results of deleted or moved files
 pdftriage tag     <folder>   # preview renames; add --apply to rename
 pdftriage untag   <folder>   # remove tags; --undo reverts the last renames
+pdftriage config  show       # settings in effect; config set / unset change them
 ```
 
-Only `config` is not implemented yet.
+Every command has `--help`.
 
 ```
 pdftriage analyze D:\Books                 # every PDF in the folder and its subfolders
@@ -44,8 +49,9 @@ pdftriage analyze D:\Books --full          # detailed check of every page (slowe
 Results are stored in a database, so only new or changed files (same path, size and
 modification time) are analyzed again: an interrupted run continues where it stopped.
 
-- **Database:** `--db <file>`, else the `PDFTRIAGE_DB` environment variable, else
-  `%LOCALAPPDATA%\pdftriage\pdftriage.db` (the path is shown at the start of every run).
+- **Database:** `--db <file>`, else the `PDFTRIAGE_DB` environment variable, else `db_path` in
+  the [settings file](#settings), else `%LOCALAPPDATA%\pdftriage\pdftriage.db` (the path is
+  shown at the start of every run).
 - **Speed and safety:** one process per CPU core (`-j` to change). A file that takes longer than
   `--timeout` seconds (default 300) or crashes the PDF library is marked `[ERR]` and the run goes on.
 - **Re-checking:** `--force` analyzes everything again; `--retry-errors` only the `[ERR]` files.
@@ -100,6 +106,46 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   those files before going back to an earlier run. Files moved or renamed by hand since are
   skipped for good.
 - `untag <folder>` removes any tag in the file names, whoever added it.
+- If `untag --undo` cannot rename a file (locked by another program), run it again: it retries
+  those files before going back to an earlier run. Files moved or renamed by hand since are
+  skipped for good.
+
+### Settings
+
+Optional, in `%APPDATA%\pdftriage\config.toml` (`~/.config/pdftriage/config.toml` on Linux;
+the `PDFTRIAGE_CONFIG` environment variable points elsewhere). Without the file every default
+applies.
+
+```
+pdftriage config show                          # every setting, its value and where it comes from
+pdftriage config set db_path D:\data\pdftriage.db
+pdftriage config set min_page_text 250
+pdftriage config unset min_page_text           # back to the default
+```
+
+```toml
+db_path = "D:/data/pdftriage.db"   # a relative path is relative to this file
+
+[thresholds]
+min_page_text = 250
+```
+
+| Threshold | Default | Meaning |
+|---|---|---|
+| `scan_min_dpi` | 60 | An image is page-sized if it has at least `large_image_share` of the pixels the page would have at this resolution (level 0). |
+| `large_image_share` | 0.5 | See `scan_min_dpi`. |
+| `scan_coverage` | 0.85 | Share of the page covered by images for a page to count as scanned (or OCR, with a text layer). |
+| `image_only_coverage` | 0.5 | With no text, a page this covered counts as scanned. |
+| `min_text_chars` | 50 | Characters a page needs to have text. |
+| `min_page_text` | 200 | Visible characters over a page-sized image needed to count the page as native text (a stamp or footer has fewer). |
+| `control_sample` | 10 | Text pages re-checked in detail; a contradiction re-checks every page. |
+| `pure_class` | 0.95 | Share of non-empty pages of one kind for a pure class; otherwise `[MIX]`. Above 0.5. |
+| `ocr_share` | 0.5 | Among image pages, share with a text layer for `[OCR]` instead of `[SCN]`. |
+
+Shares go from 0 to 1 (`0.5`; `config set` also takes `0,5`). Unknown names and values out of
+range are errors, so a typo never goes unnoticed. Changing a threshold does not lose anything:
+results made with other thresholds count as outdated in `report` and `tag`, and the next
+`analyze` redoes those files. `config set` rewrites the file, so comments in it are not kept.
 
 ### How it decides
 

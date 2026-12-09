@@ -1,5 +1,6 @@
 """Classifier: every sample PDF gets the right class, page detail and error handling."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pymupdf
@@ -14,6 +15,7 @@ from pdf_triage_scanned.classify import (
     union_area,
 )
 from pdf_triage_scanned.models import DocClass, Level0, PageKind, PageResult, Thresholds
+from tests import pdf_factory
 from tests.pdf_factory import HIDDEN_SCAN_PAGES, PAGE_H, PAGE_W, SAMPLE_TEXT
 
 EXPECTED = {
@@ -38,6 +40,23 @@ def test_every_sample_is_classified(sample_pdfs: dict[str, Path], case: str, ful
     result = classify(sample_pdfs[case], full=full)
     assert result.doc_class is EXPECTED[case], result.error
     assert (result.error is not None) == (EXPECTED[case] is DocClass.ERR)
+
+
+@pytest.mark.parametrize(
+    ("builder", "expected"),
+    [
+        (pdf_factory.make_text_under_scans, DocClass.OCR),  # text hidden by the scan on top
+        (pdf_factory.make_text_under_watermark, DocClass.TXT),  # translucent: hides nothing
+    ],
+    ids=["under_scan", "under_watermark"],
+)
+def test_text_drawn_under_a_page_image(
+    tmp_path: Path, builder: Callable[[Path], None], expected: DocClass
+) -> None:
+    path = tmp_path / "sample.pdf"
+    builder(path)
+    result = classify(path, full=True)
+    assert result.doc_class is expected, [(p.kind, p.visible_chars) for p in result.pages]
 
 
 def _kinds(path: Path, full: bool = False) -> dict[PageKind, list[int]]:

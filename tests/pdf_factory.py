@@ -145,6 +145,31 @@ def make_text_on_background(path: Path) -> None:
     doc.save(path, deflate=True)
 
 
+def make_text_under_scans(path: Path) -> None:
+    """5 scans whose OCR text is drawn visibly *under* the page image (ABBYY "text under the
+    page image"): the image hides it, so it is an OCR layer, not native text."""
+    doc = pymupdf.open()
+    for i in range(5):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        _write_text(page)
+        page.insert_image(page.rect, pixmap=_page_image(i))
+    doc.save(path, deflate=True)
+
+
+def make_text_under_watermark(path: Path) -> None:
+    """5 native text pages with a translucent full-page image drawn on top (a watermark)."""
+    doc = pymupdf.open()
+    for i in range(5):
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        _write_text(page)
+        mark = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 260), True)
+        mark.clear_with(200)
+        mark.set_pixel(i, i, (0, 0, 0, 255))  # its own image on each page
+        mark.set_alpha(bytes([40]) * (mark.width * mark.height))
+        page.insert_image(page.rect, pixmap=mark)
+    doc.save(path, deflate=True)
+
+
 BLANK_FILLER_PAGES = [3, 7, 11, 15]
 
 

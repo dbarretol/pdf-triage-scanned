@@ -49,6 +49,7 @@ modification time) are analyzed again: an interrupted run continues where it sto
   `--timeout` seconds (default 300) or crashes the PDF library is marked `[ERR]` and the run goes on.
 - **Re-checking:** `--force` analyzes everything again; `--retry-errors` only the `[ERR]` files.
   Results made by an older version of the rules or other thresholds are redone automatically.
+  A database made by an older pdftriage is recreated (with a warning): it only holds results.
 - **Windows:** long paths (over 260 characters) work. Files locked by another program are
   skipped and retried on the next run. OneDrive online-only files are skipped so they are not
   downloaded; `--include-cloud` analyzes them too.

@@ -23,6 +23,8 @@ in Explorer, and tells you exactly which files still need OCR.
   analyzes what is new or changed.
 
 > **Status:** [1.0.0](https://github.com/dbarretol/pdf-triage-scanned/releases/tag/v1.0.0), the first stable release. Works on Windows; Linux and macOS should work but are not tested. See [Releases](https://github.com/dbarretol/pdf-triage-scanned/releases) for what changed in each version.
+>
+> This page describes the latest code, which the install command below gives you. Not in 1.0.0: `trace`, `tag --pages`, `--pages-only` and `--include-linked`.
 
 ## Contents
 
@@ -160,7 +162,7 @@ pdftriage report D:\Books --csv books.csv --delimiter ";"   # for Excel in Spani
 `report` never opens a PDF: it lists the folder as it is today and reads the stored results.
 
 - **Counted apart:** files that are not analyzed yet, changed since, or analyzed with other
-  thresholds; run `analyze` to update them. Online-only files are counted apart too.
+  rules or thresholds; run `analyze` to update them. Online-only files are counted apart too.
 - **The CSV** is UTF-8 with BOM. It has one line per file with these columns:
   - path, status and class;
   - page counts by kind, and `scanned_pct` / `ocr_pct` (share of non-empty pages);
@@ -175,8 +177,8 @@ pdftriage tag D:\Books                     # preview: lists the renames, changes
 pdftriage tag D:\Books --apply             # [SCN] Physics 1960.pdf
 pdftriage tag D:\Books --position suffix   # Physics 1960 [SCN].pdf
 pdftriage tag D:\Books --detail            # mixed files show their share of image pages: [MIX40]
-pdftriage tag D:\Books --pages            # add the page count: [SCN] Physics 1960 [350p].pdf
-pdftriage tag D:\Books --pages-only       # only the page count: Physics 1960 [350p].pdf
+pdftriage tag D:\Books --pages             # add the page count: [SCN] Physics 1960 [350p].pdf
+pdftriage tag D:\Books --pages-only        # only the page count: Physics 1960 [350p].pdf
 pdftriage untag D:\Books --apply           # remove the tags, page count included
 pdftriage untag --undo --apply             # revert the last tag or untag run (repeat to go back)
 ```
@@ -240,7 +242,7 @@ from the original to its parts and copies, or from any of them to the original. 
 
 Results of deleted or moved files stay in the database until you run `pdftriage prune [folder]`.
 It only lists them; `--apply` deletes them. Results on a drive or network share that is not
-connected right now are always kept.
+connected right now are always kept. The folder you give may be one that no longer exists.
 
 ### config
 
@@ -290,7 +292,7 @@ Changing a threshold loses nothing. Results made with other thresholds count as 
 ## Where files are kept
 
 `pdftriage` never writes anything next to your PDFs except the renames you ask for. The path of
-the database is printed at the start of every command.
+the database is printed at the start of every command that uses it; `config show` lists all three.
 
 | What | Windows default | Change it with |
 |---|---|---|
@@ -368,6 +370,8 @@ These cases are handled so that they are not mistaken for scans:
 - **No OCR.** It tells you which files need OCR; a tool such as
   [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) does the OCR itself.
 - **No judgement of OCR quality.** An `[OCR]` file has a text layer, but that text may be poor.
+- **Stamped scans with wide margins:** a scan without OCR that covers less than 85 % of the page and
+  has a visible stamp or footer can come out as `[TXT]`.
 - **Password-protected PDFs** cannot be read and come out as `[ERR]`.
 - **Files must end in `.pdf`** (any letter case) to be found.
 

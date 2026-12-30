@@ -27,7 +27,7 @@ def test_version() -> None:
 def test_help_lists_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    for command in ("analyze", "report", "prune", "tag", "untag", "config"):
+    for command in ("analyze", "report", "prune", "tag", "untag", "trace", "config"):
         assert command in result.stdout
 
 

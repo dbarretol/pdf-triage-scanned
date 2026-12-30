@@ -24,6 +24,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/pdf_triage_scanned"]
 
+[tool.uv]
+# Not the Python of the Microsoft Store: it hides what is written to AppData.
+python-preference = "only-managed"
+
 [tool.ruff]
 format.line-ending = "lf"
 line-length = 100

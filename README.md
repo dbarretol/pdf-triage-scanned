@@ -45,6 +45,10 @@ uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
 This adds the `pdftriage` command to your PATH. If it is not found, run `uv tool update-shell`
 once and open a new terminal. Nothing else is needed: no OCR engine and no system libraries.
 
+If you have Python from the Microsoft Store, add `--managed-python` to the install command:
+Windows hides what that Python saves in `AppData`, and uninstalling it would delete the results
+database.
+
 To install a specific [release](https://github.com/dbarretol/pdf-triage-scanned/releases)
 instead of the latest code, add its tag:
 
@@ -171,6 +175,7 @@ pdftriage tag D:\Books --apply             # [SCN] Physics 1960.pdf
 pdftriage tag D:\Books --position suffix   # Physics 1960 [SCN].pdf
 pdftriage tag D:\Books --detail            # mixed files show their share of image pages: [MIX40]
 pdftriage tag D:\Books --pages            # add the page count: [SCN] Physics 1960 [350p].pdf
+pdftriage tag D:\Books --pages-only       # only the page count: Physics 1960 [350p].pdf
 pdftriage untag D:\Books --apply           # remove the tags, page count included
 pdftriage untag --undo --apply             # revert the last tag or untag run (repeat to go back)
 ```
@@ -179,12 +184,14 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   `analyze` first, and again after changing files.
 - **Running `tag` again is safe.** It replaces the tag and never adds a second one. Switching
   between prefix and suffix moves the tag.
-- **Page count (`--pages`):**
+- **Page count (`--pages`, `--pages-only`):**
   - It always goes at the end of the name, whatever the `--position` of the class.
   - Once a name has it, every later `tag` keeps it and brings it up to date, even without
     `--pages`.
   - It comes from the stored results, so no PDF is opened again. Files whose pages could not be
     counted get none.
+  - `--pages-only` writes just the count. A class tag already in the name stays as it is, and
+    none is added.
 - **A rename never overwrites a file.** These are skipped and listed:
   - another file already has the new name;
   - the name would pass 255 characters, or the path 259 (the limit of Explorer and many

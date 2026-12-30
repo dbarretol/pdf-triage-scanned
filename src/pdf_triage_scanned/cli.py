@@ -623,6 +623,13 @@ def tag(
             "--pages-only", help="Add only the page count: 'title [350p]'. Class tags stay as is."
         ),
     ] = False,
+    include_linked: Annotated[
+        bool,
+        typer.Option(
+            "--include-linked",
+            help="Also rename PDFs that have another tool's copies or work files beside them.",
+        ),
+    ] = False,
     recursive: RecursiveOption = True,
     db: DbOption = None,
     show_all: ShowAllOption = False,
@@ -632,6 +639,9 @@ def tag(
     A tag already there is replaced, never doubled. Only files with a current result are
     tagged: run 'analyze' first. Every rename is logged and can be undone with 'untag --undo'.
     A page count already there is kept up to date, even without --pages.
+
+    A PDF with another tool's files beside it (book.pdf and book_clean.pdf or book_clean.json)
+    is left as it is, and so is the copy: those tools pair them by name.
     """
     if pages_only and (detail or position is not Position.PREFIX):
         err.print("[red]--pages-only does not write the class: drop --detail and --position.[/]")
@@ -645,8 +655,15 @@ def tag(
             detail=detail,
             pages=pages,
             pages_only=pages_only,
+            include_linked=include_linked,
         )
         _print_plan(plan, path, show_all)
+        if plan.linked:
+            out.print(
+                f"[yellow]Left as is, tied by name to files beside them ({len(plan.linked)}; "
+                "--include-linked renames them too):[/]"
+            )
+            _list_renames(plan.linked, path, None if show_all else _MAX_LISTED)
         if plan.unchanged:
             out.print(f"{_files(plan.unchanged)} already tagged.")
         if plan.uncounted:

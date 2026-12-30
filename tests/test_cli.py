@@ -298,6 +298,18 @@ def test_tag_pages_only(library: Path) -> None:
         assert runner.invoke(app, ["tag", str(library), "--pages-only", *extra]).exit_code == 2
 
 
+def test_tag_tells_what_it_leaves(library: Path) -> None:
+    (library / "scanned_clean.json").write_text("{}")
+    runner.invoke(app, ["analyze", str(library)])
+    result = runner.invoke(app, ["tag", str(library), "--apply"])
+    assert result.exit_code == 0
+    assert "tied by name to files beside them (1;" in result.stdout
+    assert (library / "scanned.pdf").exists()
+    result = runner.invoke(app, ["tag", str(library), "--apply", "--include-linked"])
+    assert "tied by name" not in result.stdout
+    assert (library / "[SCN] scanned.pdf").exists()
+
+
 def test_untag_folder(library: Path) -> None:
     (library / "[SCN] old tag.pdf").write_bytes(b"%PDF-1.4")
     result = runner.invoke(app, ["untag", str(library), "--apply"])  # no database needed

@@ -192,6 +192,10 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
     counted get none.
   - `--pages-only` writes just the count. A class tag already in the name stays as it is, and
     none is added.
+- **Files of other tools:** a PDF with copies or work files beside it, such as `book_clean.pdf`,
+  `book_untypeset.json` or `book_nofigs.pdf`, is left as it is, and so are those copies. Tools
+  that pair files by name would no longer know that they go together. Once the work is finished,
+  `--include-linked` renames them too.
 - **A rename never overwrites a file.** These are skipped and listed:
   - another file already has the new name;
   - the name would pass 255 characters, or the path 259 (the limit of Explorer and many

@@ -170,7 +170,8 @@ pdftriage tag D:\Books                     # preview: lists the renames, changes
 pdftriage tag D:\Books --apply             # [SCN] Physics 1960.pdf
 pdftriage tag D:\Books --position suffix   # Physics 1960 [SCN].pdf
 pdftriage tag D:\Books --detail            # mixed files show their share of image pages: [MIX40]
-pdftriage untag D:\Books --apply           # remove the tags
+pdftriage tag D:\Books --pages            # add the page count: [SCN] Physics 1960 [350p].pdf
+pdftriage untag D:\Books --apply           # remove the tags, page count included
 pdftriage untag --undo --apply             # revert the last tag or untag run (repeat to go back)
 ```
 
@@ -178,6 +179,12 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   `analyze` first, and again after changing files.
 - **Running `tag` again is safe.** It replaces the tag and never adds a second one. Switching
   between prefix and suffix moves the tag.
+- **Page count (`--pages`):**
+  - It always goes at the end of the name, whatever the `--position` of the class.
+  - Once a name has it, every later `tag` keeps it and brings it up to date, even without
+    `--pages`.
+  - It comes from the stored results, so no PDF is opened again. Files whose pages could not be
+    counted get none.
 - **A rename never overwrites a file.** These are skipped and listed:
   - another file already has the new name;
   - the name would pass 255 characters, or the path 259 (the limit of Explorer and many

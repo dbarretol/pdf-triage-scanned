@@ -1,4 +1,4 @@
-"""Class tags in file names: add, remove and undo (ADR 0004).
+"""Class and page-count tags in file names: add, remove and undo (ADR 0004, 0019).
 
 A rename never overwrites a file, and every rename is written to a log of its own (one JSON
 object per line, next to the database) so a run can be undone. The cache follows the files:
@@ -34,7 +34,9 @@ MAX_PATH_CHARS = 259
 
 _CODE = "|".join(c.value for c in DocClass if c is not DocClass.MIX) + r"|MIX\d{0,3}"
 _PREFIX_RE = re.compile(rf"^\[(?:{_CODE})\] ")
-_SUFFIX_RE = re.compile(rf" \[(?:{_CODE})\]$")
+_SUFFIX_RE = re.compile(rf" \[(?:{_CODE}|\d+p)\]$", re.ASCII)
+# The page count is always a suffix, even if a class tag follows it.
+_PAGES_RE = re.compile(rf" \[\d+p\](?: \[(?:{_CODE})\])*$", re.ASCII)
 
 
 class Position(StrEnum):
@@ -52,7 +54,7 @@ class Command(StrEnum):
 
 
 def strip_tag(name: str) -> str:
-    """``name`` without its class tags, as prefix or suffix. Unchanged if it has none."""
+    """``name`` without its class tags (prefix or suffix) and page count. Unchanged if none."""
     stem, ext = os.path.splitext(name)
     while True:
         bare = _SUFFIX_RE.sub("", _PREFIX_RE.sub("", stem, count=1), count=1)
@@ -68,12 +70,19 @@ def tag_label(doc_class: DocClass, image_ratio: float, detail: bool = False) -> 
     return doc_class.value
 
 
-def tagged_name(name: str, label: str, position: Position = Position.PREFIX) -> str:
-    """``name`` with exactly one tag: any tag it already has is replaced."""
+def has_page_count(name: str) -> bool:
+    """Whether ``name`` ends with a page count: ``title [350p].pdf``."""
+    return _PAGES_RE.search(os.path.splitext(name)[0]) is not None
+
+
+def tagged_name(name: str, label: str, position: Position = Position.PREFIX, pages: int = 0) -> str:
+    """``name`` with exactly one class tag, and its page count at the end unless ``pages`` is 0.
+    Any tag it already has is replaced."""
     stem, ext = os.path.splitext(strip_tag(name))
+    count = f" [{pages}p]" if pages else ""
     if position is Position.PREFIX:
-        return f"[{label}] {stem}{ext}"
-    return f"{stem} [{label}]{ext}"
+        return f"[{label}] {stem}{count}{ext}"
+    return f"{stem} [{label}]{count}{ext}"
 
 
 # --- Plans --------------------------------------------------------------------------------
@@ -148,8 +157,13 @@ def plan_tag(
     recursive: bool = True,
     position: Position = Position.PREFIX,
     detail: bool = False,
+    pages: bool = False,
 ) -> RenamePlan:
-    """Renames that give every file under ``target`` with a valid result its class tag."""
+    """Renames that give every file under ``target`` with a valid result its class tag.
+
+    ``pages`` adds the page count. A name that already has one keeps it, brought up to date.
+    Files whose pages could not be counted get none.
+    """
     report = build_report(cache, target, recursive=recursive)
     plan = RenamePlan()
     candidates: list[Rename] = []
@@ -159,7 +173,9 @@ def plan_tag(
             plan.not_current += 1
             continue
         name = os.path.basename(row.found.path)
-        new_name = tagged_name(name, tag_label(c.doc_class, c.image_ratio, detail), position)
+        label = tag_label(c.doc_class, c.image_ratio, detail)
+        count = c.page_count if pages or has_page_count(name) else 0
+        new_name = tagged_name(name, label, position, count)
         if new_name == name:
             plan.unchanged += 1
         else:

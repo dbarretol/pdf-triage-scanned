@@ -20,6 +20,7 @@ from pdf_triage_scanned.tagging import (
     Position,
     RenameLog,
     apply_plan,
+    has_page_count,
     plan_tag,
     plan_undo,
     plan_untag,
@@ -46,6 +47,12 @@ from tests.win_helpers import locked, windows_only
         ("[scn] book.pdf", "[scn] book.pdf"),  # tags are upper case
         ("Notes [TXT] draft.pdf", "Notes [TXT] draft.pdf"),  # in the middle: part of the title
         ("[SCN] .pdf", "[SCN] .pdf"),  # nothing but the tag: kept
+        ("[SCN] book [350p].pdf", "book.pdf"),
+        ("book [350p] [SCN].pdf", "book.pdf"),
+        ("book [350P].pdf", "book [350P].pdf"),
+        ("book[350p].pdf", "book[350p].pdf"),
+        ("[350p] book.pdf", "[350p] book.pdf"),  # the page count is only a suffix
+        ("[350p].pdf", "[350p].pdf"),
     ],
 )
 def test_strip_tag(name: str, bare: str) -> None:
@@ -59,6 +66,15 @@ def test_tagged_name_replaces_any_tag() -> None:
     assert tagged_name("[TXT] book.pdf", "SCN", Position.SUFFIX) == "book [SCN].pdf"
     once = tagged_name("book.pdf", "OCR", Position.SUFFIX)
     assert tagged_name(once, "OCR", Position.SUFFIX) == once
+
+
+@pytest.mark.parametrize("position", list(Position))
+@pytest.mark.parametrize("name", ["book.pdf", "[TXT] book [9p].pdf", "book [9p] [TXT].pdf"])
+def test_tagged_name_with_pages(name: str, position: Position) -> None:
+    expected = "[SCN] book [350p].pdf" if position is Position.PREFIX else "book [SCN] [350p].pdf"
+    assert tagged_name(name, "SCN", position, 350) == expected
+    assert tagged_name(expected, "SCN", position, 350) == expected
+    assert has_page_count(expected)
 
 
 def test_tag_label() -> None:
@@ -137,6 +153,38 @@ def test_tag_position_detail_and_retag(folder: Path, cache: Cache, log: RenameLo
     apply_plan(plan, log, Command.TAG, cache)
     assert "mixed [MIX40].pdf" in _names(folder)
     assert "text [TXT].pdf" in _names(folder)
+
+
+def test_tag_pages(
+    folder: Path, cache: Cache, log: RenameLog, sample_pdfs: dict[str, Path]
+) -> None:
+    _analyze_all(cache, folder)
+    original = _names(folder)
+
+    def pages(name: str) -> int:
+        result = cache.load(str((folder / name).resolve()))
+        assert result is not None
+        return result.page_count
+
+    text, mixed = pages("text.pdf"), pages("mixed.pdf")
+    assert text and mixed and text != mixed and not pages("corrupt.pdf")
+
+    apply_plan(plan_tag(cache, folder, pages=True), log, Command.TAG, cache)
+    names = _names(folder)
+    assert f"[TXT] text [{text}p].pdf" in names
+    assert "[ERR] corrupt.pdf" in names  # its pages could not be counted
+    assert _all_current(cache, folder)
+    assert not plan_tag(cache, folder, pages=True).renames
+    assert not plan_tag(cache, folder).renames  # kept without the option
+
+    # The file changes: a plain tag brings the count up to date.
+    (folder / f"[TXT] text [{text}p].pdf").write_bytes(sample_pdfs["mixed"].read_bytes())
+    _analyze_all(cache, folder)
+    plan = plan_tag(cache, folder)
+    assert [Path(r.new).name for r in plan.renames] == [f"[MIX] text [{mixed}p].pdf"]
+
+    apply_plan(plan_untag(folder), log, Command.UNTAG, cache)
+    assert _names(folder) == original
 
 
 def test_only_current_results_are_tagged(folder: Path, cache: Cache) -> None:

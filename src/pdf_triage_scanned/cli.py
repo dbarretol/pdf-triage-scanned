@@ -601,6 +601,9 @@ def tag(
     detail: Annotated[
         bool, typer.Option("--detail", help="Mixed files show their share of image pages: [MIX40].")
     ] = False,
+    pages: Annotated[
+        bool, typer.Option("--pages", help="Also add the page count: '[SCN] title [350p]'.")
+    ] = False,
     recursive: RecursiveOption = True,
     db: DbOption = None,
     show_all: ShowAllOption = False,
@@ -609,9 +612,12 @@ def tag(
 
     A tag already there is replaced, never doubled. Only files with a current result are
     tagged: run 'analyze' first. Every rename is logged and can be undone with 'untag --undo'.
+    A page count already there is kept up to date, even without --pages.
     """
     with _open_cache(db, _load_settings(), create=False) as cache:
-        plan = plan_tag(cache, path, recursive=recursive, position=position, detail=detail)
+        plan = plan_tag(
+            cache, path, recursive=recursive, position=position, detail=detail, pages=pages
+        )
         _print_plan(plan, path, show_all)
         if plan.unchanged:
             out.print(f"{_files(plan.unchanged)} already tagged.")
@@ -646,7 +652,7 @@ def untag(
     db: DbOption = None,
     show_all: ShowAllOption = False,
 ) -> None:
-    """Remove class tags from file names, or undo the last renames. Only shows them unless --apply.
+    """Remove the tags from file names, or undo the last renames. Only shows them unless --apply.
 
     Without --undo, any tag is removed, whoever added it. Repeat --undo to go further back.
     """

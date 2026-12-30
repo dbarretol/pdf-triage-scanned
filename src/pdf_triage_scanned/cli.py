@@ -44,7 +44,7 @@ from pdf_triage_scanned.config import (
 )
 from pdf_triage_scanned.discover import Discovery, discover
 from pdf_triage_scanned.models import DocClass, DocumentResult, PageKind, Thresholds
-from pdf_triage_scanned.paths import DB_ENV_VAR, default_db_path, resolve_db_path
+from pdf_triage_scanned.paths import DB_ENV_VAR, default_db_path, existing_path, resolve_db_path
 from pdf_triage_scanned.report import Status, build_report, pct, plan_prune, write_csv
 from pdf_triage_scanned.tagging import (
     MAX_NAME_CHARS,
@@ -76,7 +76,20 @@ err = Console(stderr=True, soft_wrap=True)
 _MAX_LISTED = 20  # files listed per problem kind in the summary
 _COMMIT_SECONDS = 2.0  # save progress to the database at least this often
 
-FolderArg = Annotated[Path, typer.Argument(exists=True, help="Folder (or PDF file) to process.")]
+
+def _existing(path: Path | None) -> Path | None:
+    """The path given, whichever way its accents are stored on disk. It must exist."""
+    if path is None:
+        return None
+    found = existing_path(path)
+    if not found.exists():
+        raise typer.BadParameter(f"Path '{path}' does not exist.")
+    return found
+
+
+FolderArg = Annotated[
+    Path, typer.Argument(callback=_existing, help="Folder (or PDF file) to process.")
+]
 
 
 # rich.markup.escape is not enough for Windows paths: Rich reads any backslash before "[" as an
@@ -495,7 +508,7 @@ def prune(
     Results on a drive or network share that is not available now are kept.
     """
     with _open_cache(db, _load_settings(), create=False) as cache:
-        plan = plan_prune(cache.paths(), path)
+        plan = plan_prune(cache.paths(), existing_path(path) if path else None)
         if plan.unreachable:
             out.print(
                 f"[yellow]Kept {_files(len(plan.unreachable))} on drives or shares that are "
@@ -656,7 +669,7 @@ def tag(
 def untag(
     path: Annotated[
         Path | None,
-        typer.Argument(exists=True, help="Folder (or PDF file) whose tags to remove."),
+        typer.Argument(callback=_existing, help="Folder (or PDF file) whose tags to remove."),
     ] = None,
     undo: Annotated[
         bool,

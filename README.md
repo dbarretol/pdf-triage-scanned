@@ -24,13 +24,13 @@ in Explorer, and tells you exactly which files still need OCR.
 
 > **Status:** [1.0.0](https://github.com/dbarretol/pdf-triage-scanned/releases/tag/v1.0.0), the first stable release. Works on Windows; Linux and macOS should work but are not tested. See [Releases](https://github.com/dbarretol/pdf-triage-scanned/releases) for what changed in each version.
 >
-> This page describes the latest code, which the install command below gives you. Not in 1.0.0: `trace`, `tag --pages`, `--pages-only` and `--include-linked`.
+> This page describes the latest code, which the install command below gives you. Not in 1.0.0: `by-pages`, `trace`, `tag --pages`, `--pages-only` and `--include-linked`.
 
 ## Contents
 
 - [Install](#install)
 - [Quick start](#quick-start)
-- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [trace](#trace) · [prune](#prune) · [config](#config)
+- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [by-pages](#by-pages) · [trace](#trace) · [prune](#prune) · [config](#config)
 - [Where files are kept](#where-files-are-kept)
 - [How a PDF is classified](#how-a-pdf-is-classified)
 - [Limitations](#limitations)
@@ -120,6 +120,7 @@ Every command has `--help`.
 | `report <folder>` | Summary per class; file lists; CSV export | No |
 | `tag <folder>` | Writes the class into file names | Only with `--apply` |
 | `untag <folder>` / `untag --undo` | Removes tags, or reverts the last renames | Only with `--apply` |
+| `by-pages <folder>` / `by-pages --undo` | Moves PDFs to subfolders by number of pages, or puts them back | Only with `--apply` |
 | `trace <pdf> [folder]...` | Finds the original of a PDF, and the parts and copies made from it | No |
 | `prune [folder]` | Forgets the results of files that were deleted or moved | No (only the database) |
 | `config show` / `set` / `unset` | Shows or changes the settings | No (only the settings file) |
@@ -210,8 +211,37 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   - If a file is locked when you undo, run `untag --undo --apply` again: it retries those
     files before going back to an earlier run.
   - Files you moved or renamed by hand since are skipped.
+  - The log is shared with [by-pages](#by-pages), so `untag --undo` also puts back its moves.
 - **Results follow the files:** after a rename there is no need to analyze again.
 - **`untag <folder>`** removes any tag in the file names, whoever added it.
+
+### by-pages
+
+```
+pdftriage by-pages D:\Books                          # preview: lists the moves, changes nothing
+pdftriage by-pages D:\Books --apply                  # short.pdf -> 1_a_5_paginas\short.pdf
+pdftriage by-pages D:\Books --ranges 1-50,51-200,201+  # your own ranges
+pdftriage by-pages D:\Books --auto --groups 4        # 4 ranges with about as many files each
+pdftriage by-pages --undo --apply                    # put the files of the last run back
+```
+
+Moves the PDFs of a folder to subfolders by their number of pages. It works on its own: there is
+no need to run `analyze` first.
+
+- **Page counts:** one already in the database is used if the file has not changed since. Any
+  other PDF is opened to count its pages.
+- **Only that folder:** PDFs in its subfolders are not touched, so it can be run again when new
+  files arrive.
+- **Default ranges:** 1-5, 6-10, 11-15, 16-20, 21-30, 31-40, 41-50, 51-100, 101-150 and 151 or
+  more. The subfolders have Spanish names: `1_a_5_paginas`, `151_o_mas_paginas`.
+- **Left in place and listed:**
+  - files whose name is already taken in the subfolder: nothing is overwritten;
+  - files that cannot be read or need a password;
+  - files whose pages are in none of your `--ranges`;
+  - PDFs with files of other tools beside them, as in [tag](#tag-and-untag), unless you add
+    `--include-linked`.
+- **Undo** also removes the subfolders that end up empty. If you renamed files with `tag` or
+  `untag` after the move, undo that first.
 
 ### trace
 
@@ -291,8 +321,9 @@ Changing a threshold loses nothing. Results made with other thresholds count as 
 
 ## Where files are kept
 
-`pdftriage` never writes anything next to your PDFs except the renames you ask for. The path of
-the database is printed at the start of every command that uses it; `config show` lists all three.
+`pdftriage` never writes anything next to your PDFs: it only makes the renames and moves you ask
+for. The path of the database is printed at the start of every command that uses it; `config show`
+lists all three.
 
 | What | Windows default | Change it with |
 |---|---|---|

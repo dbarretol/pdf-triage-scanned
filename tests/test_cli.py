@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,25 @@ def test_analyze_error_file(sample_pdfs: dict[str, Path]) -> None:
     assert result.exit_code == 0
     assert "[ERR]" in result.stdout
     assert "encrypted" in result.stdout
+
+
+def test_paths_with_accents_stored_apart(tmp_path: Path, sample_pdfs: dict[str, Path]) -> None:
+    folder = tmp_path / unicodedata.normalize("NFD", "Admisión")
+    folder.mkdir()
+    shutil.copy(sample_pdfs["text"], folder / unicodedata.normalize("NFD", "ADMISIÓN.pdf"))
+    typed = tmp_path / unicodedata.normalize("NFC", "Admisión")
+    pdf = typed / unicodedata.normalize("NFC", "ADMISIÓN.pdf")
+    for args in (["analyze", pdf], ["report", typed], ["tag", pdf, "--apply"], ["untag", typed]):
+        result = runner.invoke(app, [str(a) for a in args])
+        assert result.exit_code == 0, result.output
+    assert [p.name[:6] for p in folder.iterdir()] == ["[TXT] "]
+
+
+@pytest.mark.parametrize("command", ["analyze", "report", "tag", "untag"])
+def test_missing_path(command: str, tmp_path: Path) -> None:
+    result = runner.invoke(app, [command, str(tmp_path / "no existe ñ")])
+    assert result.exit_code == 2
+    assert "does not exist" in result.output
 
 
 # --- Folders, cache and resume -----------------------------------------------------------

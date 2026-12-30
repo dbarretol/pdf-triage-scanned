@@ -1,6 +1,7 @@
 """Database location, Windows path helpers and file discovery."""
 
 import shutil
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from pdf_triage_scanned.discover import discover
 from pdf_triage_scanned.paths import (
     DB_ENV_VAR,
     default_db_path,
+    existing_path,
     from_extended,
     resolve_db_path,
     to_extended,
@@ -46,6 +48,25 @@ def test_extended_round_trip() -> None:
 
 def test_from_extended_leaves_normal_paths() -> None:
     assert from_extended("/home/x.pdf") == "/home/x.pdf"
+
+
+# --- Accents -----------------------------------------------------------------------------
+
+
+def test_existing_path_finds_the_other_form(tmp_path: Path) -> None:
+    def nfc(text: str) -> str:
+        return unicodedata.normalize("NFC", text)
+
+    folder = tmp_path / unicodedata.normalize("NFD", "Admisión")
+    folder.mkdir()
+    pdf = folder / unicodedata.normalize("NFD", "geometría.pdf")
+    pdf.write_bytes(b"%PDF-1.4")
+    typed = tmp_path / nfc("Admisión")
+    assert existing_path(typed).samefile(folder)
+    assert existing_path(typed / nfc("geometría.pdf")).samefile(pdf)
+    assert existing_path(pdf) == pdf
+    missing = typed / nfc("álgebra.pdf")
+    assert existing_path(missing) == missing
 
 
 # --- Discovery ---------------------------------------------------------------------------

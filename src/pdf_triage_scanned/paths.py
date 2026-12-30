@@ -2,6 +2,7 @@
 
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import platformdirs
@@ -31,6 +32,31 @@ def resolve_db_path(cli_value: Path | None, configured: Path | None = None) -> t
     if configured is not None:
         return configured, "config.toml"
     return default_db_path(), "default"
+
+
+def existing_path(path: Path) -> Path:
+    """``path``, or the file or folder it names when the accents are stored another way.
+
+    ``ó`` can be one character (NFC) or two (NFD, usual in files that come from macOS). Windows
+    takes them as different names, although they look the same and typing a name gives NFC.
+    ``path`` is returned as is when nothing matches, or when several names do.
+    """
+    if path.exists() or path.as_posix().isascii():
+        return path
+    found = Path(path.anchor)
+    for part in path.parts[1:] if path.anchor else path.parts:
+        if part == ".." or (found / part).exists():
+            found /= part
+            continue
+        wanted = unicodedata.normalize("NFC", part)
+        try:
+            same = [p for p in found.iterdir() if unicodedata.normalize("NFC", p.name) == wanted]
+        except OSError:
+            return path
+        if len(same) != 1:
+            return path
+        found = same[0]
+    return found
 
 
 def to_extended(path: str) -> str:

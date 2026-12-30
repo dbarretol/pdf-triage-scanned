@@ -4,7 +4,9 @@ import csv
 import os
 import string
 import sys
+import unicodedata
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -80,6 +82,26 @@ def test_plan_prune(tmp_path: Path) -> None:
     assert plan.stale == [gone, other]
     assert plan.unreachable == []
     assert plan_prune([str(keep), gone, other], under=tmp_path / "b").stale == [other]
+
+
+@pytest.mark.parametrize(("stored", "typed"), [("NFD", "NFC"), ("NFC", "NFD")])
+def test_plan_prune_deleted_folder_with_accents(
+    tmp_path: Path, stored: Literal["NFC", "NFD"], typed: Literal["NFC", "NFD"]
+) -> None:
+    """The folder is gone, so the disk cannot tell how its accents were stored."""
+    gone = str(tmp_path / unicodedata.normalize(stored, "Admisión") / "gone.pdf")
+    other = str(tmp_path / "Admision" / "gone.pdf")
+    under = tmp_path / unicodedata.normalize(typed, "Admisión")
+    assert plan_prune([gone, other], under=under).stale == [gone]
+
+
+def test_plan_prune_existing_folder_is_matched_exactly(tmp_path: Path) -> None:
+    """Both forms can be two different folders: only the one given is pruned."""
+    folder = tmp_path / unicodedata.normalize("NFC", "Admisión")
+    folder.mkdir()
+    gone = str(folder / "gone.pdf")
+    other = str(tmp_path / unicodedata.normalize("NFD", "Admisión") / "gone.pdf")
+    assert plan_prune([gone, other], under=folder).stale == [gone]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="drive letters")

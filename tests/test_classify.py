@@ -73,6 +73,46 @@ def _kinds(path: Path, full: bool = False) -> dict[PageKind, list[int]]:
 # --- Level 0 / level 1 -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("cropped", [False, True], ids=["whole", "cropped"])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.parametrize(
+    ("builder", "expected"),
+    [
+        (pdf_factory.make_text, DocClass.TXT),
+        (pdf_factory.make_scanned, DocClass.SCN),
+        (pdf_factory.make_ocr, DocClass.OCR),
+        (pdf_factory.make_stamped_scans, DocClass.SCN),
+        (pdf_factory.make_text_under_scans, DocClass.OCR),
+        (pdf_factory.make_text_under_repeated_image, DocClass.TXT),
+    ],
+    ids=["text", "scanned", "ocr", "stamped", "under_scan", "under_repeated"],
+)
+def test_page_rotation_does_not_change_the_result(
+    tmp_path: Path,
+    builder: Callable[[Path], None],
+    expected: DocClass,
+    rotation: int,
+    cropped: bool,
+) -> None:
+    """MuPDF gives image and text boxes unrotated, but ``page.rect`` rotated."""
+    path = tmp_path / "sample.pdf"
+    builder(path)
+    with pymupdf.open(path) as doc:
+        for page in doc:
+            if cropped:
+                page.set_cropbox(pymupdf.Rect(20, 30, PAGE_W - 10, PAGE_H - 5))
+            page.set_rotation(rotation)
+        doc.save(path, incremental=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+    result = classify(path, full=True)
+    assert result.doc_class is expected
+    # A repeated image is decoration, so it does not count as coverage.
+    no_scan = (pdf_factory.make_text, pdf_factory.make_text_under_repeated_image)
+    coverage = 0.0 if builder in no_scan else 1.0
+    assert [p.image_coverage for p in result.pages] == pytest.approx(
+        [coverage] * result.page_count, abs=0.01
+    )
+
+
 def test_level0_verdicts(sample_pdfs: dict[str, Path]) -> None:
     with pymupdf.open(sample_pdfs["text"]) as doc:
         assert level0_page(doc, 0) is Level0.TEXT

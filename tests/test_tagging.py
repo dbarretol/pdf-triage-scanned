@@ -20,6 +20,7 @@ from pdf_triage_scanned.tagging import (
     Position,
     RenameLog,
     apply_plan,
+    counted_name,
     has_page_count,
     plan_tag,
     plan_undo,
@@ -75,6 +76,24 @@ def test_tagged_name_with_pages(name: str, position: Position) -> None:
     assert tagged_name(name, "SCN", position, 350) == expected
     assert tagged_name(expected, "SCN", position, 350) == expected
     assert has_page_count(expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected", "without"),
+    [
+        ("book.pdf", "book [12p].pdf", "book.pdf"),
+        ("book [9p].pdf", "book [12p].pdf", "book.pdf"),
+        ("[TXT] book [9p].pdf", "[TXT] book [12p].pdf", "[TXT] book.pdf"),
+        ("book [TXT].pdf", "book [TXT] [12p].pdf", "book [TXT].pdf"),
+        ("book [9p] [TXT].pdf", "book [TXT] [12p].pdf", "book [TXT].pdf"),
+        ("book [8p] [9p].pdf", "book [12p].pdf", "book.pdf"),
+        ("[9p].pdf", "[9p] [12p].pdf", "[9p].pdf"),  # not a count: it is the title
+    ],
+)
+def test_counted_name(name: str, expected: str, without: str) -> None:
+    assert counted_name(name, 12) == expected
+    assert counted_name(expected, 12) == expected
+    assert counted_name(name, 0) == without
 
 
 def test_tag_label() -> None:
@@ -184,6 +203,25 @@ def test_tag_pages(
     assert [Path(r.new).name for r in plan.renames] == [f"[MIX] text [{mixed}p].pdf"]
 
     apply_plan(plan_untag(folder), log, Command.UNTAG, cache)
+    assert _names(folder) == original
+
+
+def test_tag_pages_only(folder: Path, cache: Cache, log: RenameLog) -> None:
+    (folder / "scanned.pdf").rename(folder / "[TXT] scanned.pdf")  # a class tag, even wrong
+    _analyze_all(cache, folder)
+    original = _names(folder)
+    plan = plan_tag(cache, folder, pages_only=True)
+    assert plan.uncounted == 1  # corrupt.pdf
+    apply_plan(plan, log, Command.TAG, cache)
+    assert _names(folder) == {
+        "text [5p].pdf", "mixed [10p].pdf", "[TXT] scanned [5p].pdf", "corrupt.pdf",
+        "sub/ocr [5p].pdf",
+    }  # fmt: skip
+    assert _all_current(cache, folder)
+    again = plan_tag(cache, folder, pages_only=True)
+    assert not again.renames and again.unchanged == 4
+
+    apply_plan(plan_undo(log), log, Command.UNDO, cache)
     assert _names(folder) == original
 
 

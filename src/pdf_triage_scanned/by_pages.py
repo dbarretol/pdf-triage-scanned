@@ -34,10 +34,10 @@ class PageRange:
 
     @property
     def folder(self) -> str:
-        """Same names as the script this command replaces, so its folders are used again."""
+        """Padded with zeros, so that programs that sort letter by letter keep the order."""
         if self.last is None:
-            return f"{self.first}_o_mas_paginas"
-        return f"{self.first}_a_{self.last}_paginas"
+            return f"{self.first:04}_o_mas_paginas"
+        return f"{self.first:04}_a_{self.last:04}_paginas"
 
     def __contains__(self, pages: int) -> bool:
         return self.first <= pages and (self.last is None or pages <= self.last)

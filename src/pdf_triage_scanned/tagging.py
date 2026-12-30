@@ -36,7 +36,7 @@ _CODE = "|".join(c.value for c in DocClass if c is not DocClass.MIX) + r"|MIX\d{
 _PREFIX_RE = re.compile(rf"^\[(?:{_CODE})\] ")
 _SUFFIX_RE = re.compile(rf" \[(?:{_CODE}|\d+p)\]$", re.ASCII)
 # The page count is always a suffix, even if a class tag follows it.
-_PAGES_RE = re.compile(rf" \[\d+p\](?: \[(?:{_CODE})\])*$", re.ASCII)
+_PAGES_RE = re.compile(rf" \[\d+p\]((?: \[(?:{_CODE})\])*)$", re.ASCII)
 
 
 class Position(StrEnum):
@@ -85,6 +85,14 @@ def tagged_name(name: str, label: str, position: Position = Position.PREFIX, pag
     return f"{stem} [{label}]{count}{ext}"
 
 
+def counted_name(name: str, pages: int) -> str:
+    """``name`` with its page count at the end (none if ``pages`` is 0). Class tags stay."""
+    stem, ext = os.path.splitext(name)
+    while (bare := _PAGES_RE.sub(r"\1", stem)) != stem and bare.strip():
+        stem = bare
+    return f"{stem} [{pages}p]{ext}" if pages else stem + ext
+
+
 # --- Plans --------------------------------------------------------------------------------
 
 
@@ -101,6 +109,7 @@ class RenamePlan:
     too_long: list[Rename] = field(default_factory=list)  # name or path over the limit
     missing: list[Rename] = field(default_factory=list)  # undo: the file is not there now
     unchanged: int = 0  # tag: already has the right name
+    uncounted: int = 0  # tag, only the page count: the pages could not be counted
     not_current: int = 0  # tag: not analyzed, or changed since: run analyze first
     run: str | None = None  # undo: the run being undone
     partly_undone: bool = False  # undo: an earlier --undo of this run left files behind
@@ -158,11 +167,13 @@ def plan_tag(
     position: Position = Position.PREFIX,
     detail: bool = False,
     pages: bool = False,
+    pages_only: bool = False,
 ) -> RenamePlan:
     """Renames that give every file under ``target`` with a valid result its class tag.
 
     ``pages`` adds the page count. A name that already has one keeps it, brought up to date.
-    Files whose pages could not be counted get none.
+    Files whose pages could not be counted get none. ``pages_only`` writes just the count and
+    leaves class tags as they are.
     """
     report = build_report(cache, target, recursive=recursive)
     plan = RenamePlan()
@@ -173,10 +184,15 @@ def plan_tag(
             plan.not_current += 1
             continue
         name = os.path.basename(row.found.path)
-        label = tag_label(c.doc_class, c.image_ratio, detail)
-        count = c.page_count if pages or has_page_count(name) else 0
-        new_name = tagged_name(name, label, position, count)
-        if new_name == name:
+        if pages_only:
+            new_name = counted_name(name, c.page_count)
+        else:
+            label = tag_label(c.doc_class, c.image_ratio, detail)
+            count = c.page_count if pages or has_page_count(name) else 0
+            new_name = tagged_name(name, label, position, count)
+        if pages_only and not c.page_count and new_name == name:
+            plan.uncounted += 1
+        elif new_name == name:
             plan.unchanged += 1
         else:
             candidates.append(Rename(row.found.path, _with_name(row.found.path, new_name)))

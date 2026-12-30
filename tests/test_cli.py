@@ -268,6 +268,16 @@ def test_tag_preview_apply_and_undo(library: Path, isolated_db: Path) -> None:
     assert "Nothing to undo" in runner.invoke(app, ["untag", "--undo"]).stdout
 
 
+def test_tag_pages_only(library: Path) -> None:
+    runner.invoke(app, ["analyze", str(library)])
+    result = runner.invoke(app, ["tag", str(library), "--pages-only"])
+    assert result.exit_code == 0
+    assert "No page count:" in result.stdout
+    assert "p].pdf" in result.stdout and "[SCN]" not in result.stdout
+    for extra in (["--detail"], ["--position", "suffix"]):
+        assert runner.invoke(app, ["tag", str(library), "--pages-only", *extra]).exit_code == 2
+
+
 def test_untag_folder(library: Path) -> None:
     (library / "[SCN] old tag.pdf").write_bytes(b"%PDF-1.4")
     result = runner.invoke(app, ["untag", str(library), "--apply"])  # no database needed

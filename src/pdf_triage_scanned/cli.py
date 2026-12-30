@@ -604,6 +604,12 @@ def tag(
     pages: Annotated[
         bool, typer.Option("--pages", help="Also add the page count: '[SCN] title [350p]'.")
     ] = False,
+    pages_only: Annotated[
+        bool,
+        typer.Option(
+            "--pages-only", help="Add only the page count: 'title [350p]'. Class tags stay as is."
+        ),
+    ] = False,
     recursive: RecursiveOption = True,
     db: DbOption = None,
     show_all: ShowAllOption = False,
@@ -614,13 +620,24 @@ def tag(
     tagged: run 'analyze' first. Every rename is logged and can be undone with 'untag --undo'.
     A page count already there is kept up to date, even without --pages.
     """
+    if pages_only and (detail or position is not Position.PREFIX):
+        err.print("[red]--pages-only does not write the class: drop --detail and --position.[/]")
+        raise typer.Exit(code=2)
     with _open_cache(db, _load_settings(), create=False) as cache:
         plan = plan_tag(
-            cache, path, recursive=recursive, position=position, detail=detail, pages=pages
+            cache,
+            path,
+            recursive=recursive,
+            position=position,
+            detail=detail,
+            pages=pages,
+            pages_only=pages_only,
         )
         _print_plan(plan, path, show_all)
         if plan.unchanged:
             out.print(f"{_files(plan.unchanged)} already tagged.")
+        if plan.uncounted:
+            out.print(f"[yellow]No page count: {_files(plan.uncounted)} could not be read.[/]")
         if plan.not_current:
             out.print(
                 f"[yellow]Not tagged: {_files(plan.not_current)} not analyzed yet or outdated "

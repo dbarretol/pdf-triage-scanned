@@ -742,9 +742,14 @@ def _print_seen(seen: Seen, note: str = "") -> None:
     out.print(f"  {_esc(seen.found.path)}[dim]{pages}{'  ' if note else ''}{_esc(note)}[/]")
 
 
+def _part_note(seen: Seen) -> str:
+    part = seen.mark.part if seen.mark else None
+    return f"part {part.number} of {part.count}, pages {part.pages}" if part else ""
+
+
 def _print_trace(result: Trace) -> None:
     me = result.target
-    _print_seen(me)
+    _print_seen(me, _part_note(me))
     if me.mark is not None:
         by = f", made with {' > '.join(me.mark.tools)}" if me.mark.tools else ""
         out.print(f"It is a copy{_esc(by)}. Its mark names its original.")
@@ -768,9 +773,16 @@ def _print_trace(result: Trace) -> None:
         out.print(f"[green]{title} ({len(result.derived)}):[/]")
         for seen in result.derived:
             assert seen.mark is not None
-            tools = " > ".join(seen.mark.tools)
-            direct = not result.is_original and seen.mark.source == result.sha256
-            _print_seen(seen, f"{tools}{', made from this PDF' if direct else ''}")
+            notes = [_part_note(seen), " > ".join(seen.mark.tools)]
+            if not result.is_original and seen.mark.source == result.sha256:
+                notes.append("made from this PDF")
+            _print_seen(seen, ", ".join(filter(None, notes)))
+    if missing := result.missing_pages():
+        out.print(
+            f"[yellow]Pages of the PDF that was cut that are in none of these parts:[/] {missing}"
+        )
+    elif missing == "":
+        out.print("Every page of the PDF that was cut is in one of these parts.")
     if result.clues or result.clue_names:
         out.print(f"[yellow]Clues, not proof ({len(result.clues) + len(result.clue_names)}):[/]")
         for clue in result.clues:

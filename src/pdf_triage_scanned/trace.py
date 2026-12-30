@@ -80,6 +80,31 @@ class Trace:
     def is_original(self) -> bool:
         return self.origin == self.sha256
 
+    def missing_pages(self) -> str | None:
+        """Pages of the PDF that was cut (the target, or the one it is a part of) that are in
+        none of the parts found, as "1-2,335"; "" if none. None if there are no parts."""
+        me = self.target.mark.part if self.target.mark else None
+        cut = me.cut if me else self.sha256
+        parts = [s.mark.part for s in self.derived if s.mark and s.mark.part]
+        parts = [p for p in [me, *parts] if p is not None and p.cut == cut]
+        if not parts:
+            return None
+        there: set[int] = set()
+        for part in parts:
+            there |= part.page_numbers()
+        return _ranges(n for n in range(1, parts[0].cut_pages + 1) if n not in there)
+
+
+def _ranges(numbers: Iterable[int]) -> str:
+    """Numbers in order, as "11-19,23"."""
+    runs: list[list[int]] = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ",".join(f"{a}" if a == b else f"{a}-{b}" for a, b in runs)
+
 
 def look(found: FoundFile) -> Seen:
     """Open a PDF just to read its mark, ``/ID`` and page count."""

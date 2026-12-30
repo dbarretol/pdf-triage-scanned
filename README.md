@@ -223,10 +223,12 @@ Finds the relatives of a PDF wherever they are now, whatever their names. It wor
 from the original to its parts and copies, or from any of them to the original. No need to run
 `analyze` first, and no file is changed.
 
-- **Exact matches:** some tools, such as [pdfcleaver](https://github.com/dbarretol/pdfcleaver),
-  write into each PDF they make the SHA-256 of its original. The original must be the same file,
-  byte by byte. If it was not found, its old name is shown when a work file of those tools
-  (`book_clean.json`...) tells it.
+- **Exact matches:** some tools write into each PDF they make the SHA-256 of its original (XMP
+  namespace `urn:pdf-provenance:1.0/`). The original must be the same file, byte by byte. If it
+  is not found, its old name is shown when a work file of those tools (`book_clean.json`...)
+  tells it.
+- **Parts:** when a PDF was split by one of those tools, each part shows its number and pages, and
+  the pages that are in none of the parts found are listed.
 - **Clues, not proof** are listed apart: PDFs with the same internal identifier (`/ID`), which
   most programs keep, for copies that lost their mark.
 - **`--content`** adds as clues the PDFs with much of their text or images in common. It reads

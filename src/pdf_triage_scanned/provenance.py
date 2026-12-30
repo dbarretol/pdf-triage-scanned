@@ -5,6 +5,8 @@ The mark is in the XMP metadata, under the namespace ``urn:pdf-provenance:1.0/``
 SHA-256 of the first PDF of the chain (``originSha256``) and of the PDF the copy was made from
 (``sourceSha256``), plus one text fingerprint per page of the first one. A mark that is not
 complete counts as none, as in the tools that write it.
+
+A PDF that is a part of another also says which one, in a namespace of its own.
 """
 
 import json
@@ -16,12 +18,15 @@ from typing import Any
 import pymupdf
 
 _NS = "{urn:pdf-provenance:1.0/}"
+_PART_NS = "{urn:pdfcleaver:part:1.0/}"
 _RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 _XMP_MM = "{http://ns.adobe.com/xap/1.0/mm/}"
 _ST_EVT = "{http://ns.adobe.com/xap/1.0/sType/ResourceEvent#}"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_PAGES = re.compile(r"\d{1,7}(?:-\d{1,7})?(?:,\d{1,7}(?:-\d{1,7})?)*", re.ASCII)
+_MAX_PAGES = 1_000_000  # of a PDF that was cut: more is a damaged mark
 
-# Endings of the work files of the tools that write the mark, and the old one of figharvest.
+# Endings of the work files of the tools that write the mark.
 WORK_NAMES = re.compile(
     r"(?:_(?:declutter|clean|untypeset|split|figs(?:_\d+)?)|^project)\.json$", re.IGNORECASE
 )
@@ -29,11 +34,28 @@ MAX_WORK_BYTES = 50_000_000  # a larger file is not the work of these tools
 
 
 @dataclass(frozen=True, slots=True)
+class Part:
+    cut: str  # SHA-256 of the PDF that was cut
+    cut_pages: int
+    number: int
+    count: int
+    pages: str  # those of the PDF that was cut: "11-19,23-36"
+
+    def page_numbers(self) -> set[int]:
+        found: set[int] = set()
+        for piece in self.pages.split(","):
+            first, _, last = piece.partition("-")
+            found.update(range(int(first), min(int(last or first), self.cut_pages) + 1))
+        return found
+
+
+@dataclass(frozen=True, slots=True)
 class Mark:
     source: str  # SHA-256 of the PDF this copy was made from
     origin: str  # SHA-256 of the first PDF of the chain
     origin_pages: int
-    tools: tuple[str, ...] = ()  # every step of the chain: "pdfcleaver 0.1.0"
+    tools: tuple[str, ...] = ()  # every step of the chain: "name 1.0"
+    part: Part | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,17 +86,22 @@ def parse_mark(xmp: str) -> Mark | None:
     except ET.ParseError:
         return None
     values: dict[str, str] = {}
+    part: dict[str, str] = {}
     fingerprints = 0
     tools: list[str] = []
     for desc in root.iter(f"{_RDF}Description"):
         for key, value in desc.attrib.items():
             if key.startswith(_NS):
                 values[key.removeprefix(_NS)] = value
+            elif key.startswith(_PART_NS):
+                part[key.removeprefix(_PART_NS)] = value
         for child in desc:
             if child.tag == f"{_NS}pageFingerprints":
                 fingerprints = sum(1 for _ in child.iter(f"{_RDF}li"))
             elif child.tag.startswith(_NS):
                 values[child.tag.removeprefix(_NS)] = (child.text or "").strip()
+            elif child.tag.startswith(_PART_NS):
+                part[child.tag.removeprefix(_PART_NS)] = (child.text or "").strip()
         for event in desc.iterfind(f"{_XMP_MM}History/{_RDF}Seq/{_RDF}li"):
             # Programs outside the chain write history too; only its steps say "derived" and
             # the PDF they were made from.
@@ -92,7 +119,27 @@ def parse_mark(xmp: str) -> Mark | None:
         or not values.get("fingerprintAlgo")
     ):
         return None
-    return Mark(values.get("sourceSha256", ""), origin, pages, tuple(tools))
+    return Mark(values.get("sourceSha256", ""), origin, pages, tuple(tools), _part(part))
+
+
+def _part(values: dict[str, str]) -> Part | None:
+    try:
+        part = Part(
+            values["cutSha256"],
+            int(values["cutPageCount"]),
+            int(values["partNumber"]),
+            int(values["partCount"]),
+            values["cutPages"],
+        )
+    except (KeyError, ValueError):
+        return None
+    valid = (
+        _SHA256.fullmatch(part.cut)
+        and 1 <= part.cut_pages <= _MAX_PAGES
+        and 1 <= part.number <= part.count
+        and _PAGES.fullmatch(part.pages)
+    )
+    return part if valid else None
 
 
 def _event(event: ET.Element, name: str) -> str:

@@ -14,7 +14,14 @@ from pdf_triage_scanned.trace import Trace, TraceError, add_content_clues, trace
 runner = CliRunner()
 
 
-def _xmp(origin: str, source: str, pages: int, tools: tuple[str, ...] = ("cutter 1.0",)) -> str:
+def _xmp(
+    origin: str,
+    source: str,
+    pages: int,
+    tools: tuple[str, ...] = ("cutter 1.0",),
+    part: dict[str, object] | None = None,
+) -> str:
+    fields = "".join(f"<c:{k}>{v}</c:{k}>" for k, v in (part or {}).items())
     prints = "<rdf:li>-</rdf:li>" * pages
     steps = "".join(
         '<rdf:li rdf:parseType="Resource"><stEvt:action>derived</stEvt:action>'
@@ -25,13 +32,14 @@ def _xmp(origin: str, source: str, pages: int, tools: tuple[str, ...] = ("cutter
         '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
         '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
         '<rdf:Description rdf:about="" xmlns:p="urn:pdf-provenance:1.0/"'
+        ' xmlns:c="urn:pdfcleaver:part:1.0/"'
         ' xmlns:mm="http://ns.adobe.com/xap/1.0/mm/"'
         ' xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#">'
         f"<p:sourceSha256>{source}</p:sourceSha256><p:originSha256>{origin}</p:originSha256>"
         f"<p:originPageCount>{pages}</p:originPageCount><p:fingerprintAlgo>fp1</p:fingerprintAlgo>"
         f"<p:pageFingerprints><rdf:Seq>{prints}</rdf:Seq></p:pageFingerprints>"
         f"<mm:History><rdf:Seq>{steps}</rdf:Seq></mm:History>"
-        "</rdf:Description></rdf:RDF></x:xmpmeta>"
+        f"{fields}</rdf:Description></rdf:RDF></x:xmpmeta>"
     )
 
 
@@ -215,6 +223,59 @@ def test_command_without_relatives_and_bad_paths(library: Path) -> None:
     assert "No relatives found" in result.stdout
     for args in ([library], [library / "book.pdf", library / "nope"], [library / "nope.pdf"]):
         assert runner.invoke(app, ["trace", *map(str, args)]).exit_code == 2
+
+
+def _cut(folder: Path, book: Path, name: str, number: int, pages: str) -> Path:
+    sha = _sha(book)
+    part = {
+        "cutSha256": sha,
+        "cutPageCount": 6,
+        "partNumber": number,
+        "partCount": 3,
+        "cutPages": pages,
+    }
+    path = folder / name
+    with pymupdf.open(book) as doc:
+        doc.select([0])
+        doc.set_xml_metadata(_xmp(sha, sha, 6, part=part))
+        doc.save(path, no_new_id=True)
+    return path
+
+
+def test_pages_in_no_part(tmp_path: Path) -> None:
+    book = _book(tmp_path / "book.pdf", "algebra")
+    one = _cut(tmp_path, book, "one.pdf", 1, "2")
+    _cut(tmp_path, book, "two.pdf", 2, "4-5")
+    # The same from the PDF that was cut and from one of its parts.
+    for pdf in (book, one):
+        output = runner.invoke(app, ["trace", str(pdf)]).stdout
+        assert "part 2 of 3, pages 4-5, cutter 1.0" in output
+        assert "in none of these parts: 1,3,6" in output
+    _cut(tmp_path, book, "three.pdf", 3, "1,3,6")
+    assert "Every page of the PDF that was cut" in runner.invoke(app, ["trace", str(book)]).stdout
+
+
+def test_bad_part_data_is_ignored() -> None:
+    good: dict[str, object] = {
+        "cutSha256": "c" * 64,
+        "cutPageCount": 9,
+        "partNumber": 1,
+        "partCount": 2,
+        "cutPages": "1-3,8-99",
+    }
+    mark = parse_mark(_xmp("a" * 64, "b" * 64, 3, part=good))
+    assert mark is not None and mark.part is not None
+    assert mark.part.page_numbers() == {1, 2, 3, 8, 9}
+    bad_values: list[dict[str, object]] = [
+        {"cutPages": "x"},
+        {"partNumber": 3},
+        {"cutPageCount": 10**9},
+        {"cutSha256": "c"},
+    ]
+    for bad in bad_values:
+        mark = parse_mark(_xmp("a" * 64, "b" * 64, 3, part=good | bad))
+        assert mark is not None
+        assert mark.part is None
 
 
 def test_marks_that_are_not_complete_count_as_none() -> None:

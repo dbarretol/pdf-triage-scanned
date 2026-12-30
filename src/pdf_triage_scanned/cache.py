@@ -117,6 +117,25 @@ class Cache:
             )
             self._con.commit()
 
+    @classmethod
+    def open_existing(cls, path: Path) -> Self | None:
+        """The database at ``path``, or None if there is none that can be used as it is.
+
+        Unlike the constructor, it never creates a database nor recreates an older one: for
+        commands that only take advantage of stored results.
+        """
+        if not path.is_file():
+            return None
+        try:
+            con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            finally:
+                con.close()
+            return cls(path) if row == (str(SCHEMA_VERSION),) else None
+        except (CacheError, sqlite3.Error, OSError):
+            return None
+
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path)
         con.execute("PRAGMA foreign_keys = ON")
@@ -181,6 +200,21 @@ class Cache:
                 continue
             valid.add(path)
         return valid
+
+    def page_counts(self, files: Iterable[FoundFile]) -> dict[str, int]:
+        """Page count of each file that has not changed since it was analyzed.
+
+        The rules and thresholds used do not matter: they do not change the number of pages.
+        Files whose pages could not be counted are left out.
+        """
+        wanted = {f.path: (f.size, f.mtime_ns) for f in files}
+        return {
+            path: pages
+            for path, size, mtime_ns, pages in self._con.execute(
+                "SELECT path, size, mtime_ns, page_count FROM files WHERE page_count > 0"
+            )
+            if wanted.get(path) == (size, mtime_ns)
+        }
 
     def load(self, path: str) -> DocumentResult | None:
         row = self._con.execute(

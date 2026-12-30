@@ -3,9 +3,16 @@
 **Find out which of your PDFs are scanned images and which have real, searchable text — across
 thousands of files, in minutes.**
 
-`pdftriage` is a command-line tool for large PDF collections (books, papers, archives). It puts
-every file in one of five classes, can write the class into the file name so you can see it
-in Explorer, and tells you exactly which files still need OCR.
+You have a folder with hundreds or thousands of PDFs: books, papers, exams, archives. Some let you
+search and copy text; others are just pictures of pages, and you only notice when a search finds
+nothing. `pdftriage` is a command-line tool that tells them apart, so you know exactly which files
+still need OCR.
+
+![Output of "pdftriage report": files and pages per class, and the list of scanned files](docs/images/report.svg)
+
+## What it does
+
+It puts every PDF in one of five classes:
 
 | Class | Meaning | What to do with it |
 |---|---|---|
@@ -15,22 +22,37 @@ in Explorer, and tells you exactly which files still need OCR.
 | `[MIX]` | A mix of text pages and scanned pages | Check it: part of it needs OCR |
 | `[ERR]` | Corrupt, encrypted or unreadable | Repair it or find another copy |
 
-- **Fast:** it reads each page's font and image lists instead of rendering pages, and it
-  analyzes several files at once, one per CPU core.
-- **Safe:** analyzing never changes a file. Renaming is a separate step: it shows a preview
-  first, never overwrites a file, and can be undone.
+And it helps you put the collection in order:
+
+| I want to… | Use |
+|---|---|
+| know which files need OCR | [`analyze`](#analyze), then [`report`](#report) |
+| see the class in the file name: `[SCN] Physics 1960.pdf` | [`tag`](#tag-and-untag) |
+| see the number of pages in the file name: `Physics 1960 [350p].pdf` | [`tag --pages-only`](#tag-and-untag) |
+| sort PDFs into folders by number of pages | [`by-pages`](#by-pages) |
+| find the original of a PDF, or the copies made from it | [`trace`](#trace) |
+
+- **Fast:** it reads how each page is built instead of rendering it, and analyzes several files at
+  once, one per CPU core.
+- **Safe:** analyzing never changes a file. Commands that rename or move files show a preview
+  first, never overwrite anything, and can be undone.
 - **Resumable:** results are kept in a database. Interrupt a run and start it again: it only
   analyzes what is new or changed.
+- **Private:** everything runs on your computer. No file is uploaded.
 
-> **Status:** [1.0.0](https://github.com/dbarretol/pdf-triage-scanned/releases/tag/v1.0.0), the first stable release. Works on Windows; Linux and macOS should work but are not tested. See [Releases](https://github.com/dbarretol/pdf-triage-scanned/releases) for what changed in each version.
+> [!NOTE]
+> The latest release is [1.0.0](https://github.com/dbarretol/pdf-triage-scanned/releases/tag/v1.0.0).
+> This page describes the latest code, which is what the install command below gives you. Not in
+> 1.0.0: `by-pages`, `trace`, `tag --pages`, `--pages-only` and `--include-linked`.
 >
-> This page describes the latest code, which the install command below gives you. Not in 1.0.0: `trace`, `tag --pages`, `--pages-only` and `--include-linked`.
+> It works on Windows. Linux and macOS should work, but are not tested.
 
 ## Contents
 
+- [What it does](#what-it-does)
 - [Install](#install)
 - [Quick start](#quick-start)
-- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [trace](#trace) · [prune](#prune) · [config](#config)
+- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [by-pages](#by-pages) · [trace](#trace) · [prune](#prune) · [config](#config)
 - [Where files are kept](#where-files-are-kept)
 - [How a PDF is classified](#how-a-pdf-is-classified)
 - [Limitations](#limitations)
@@ -44,8 +66,12 @@ Requires [uv](https://docs.astral.sh/uv/getting-started/installation/).
 uv tool install git+https://github.com/dbarretol/pdf-triage-scanned
 ```
 
-This adds the `pdftriage` command to your PATH. If it is not found, run `uv tool update-shell`
-once and open a new terminal. Nothing else is needed: no OCR engine and no system libraries.
+This adds the `pdftriage` command to your PATH. Nothing else is needed: no OCR engine and no system
+libraries. Check it with `pdftriage --version`; if the command is not found, run
+`uv tool update-shell` once and open a new terminal.
+
+<details>
+<summary>Python from the Microsoft Store, a specific version, updating, uninstalling</summary>
 
 If you have Python from the Microsoft Store, add `--managed-python` to the install command:
 Windows hides what that Python saves in `AppData`, and uninstalling it would delete the results
@@ -61,7 +87,14 @@ uv tool install git+https://github.com/dbarretol/pdf-triage-scanned@v1.0.0
 To update later: `uv tool upgrade pdf-triage-scanned`. To move from a pinned release to a newer
 one, run the install command again with the new tag and `--force`.
 
+To uninstall: `uv tool uninstall pdf-triage-scanned`. The database and the settings stay; see
+[where they are](#where-files-are-kept).
+
+</details>
+
 ## Quick start
+
+Analyze once; then look at the results and, if you like, write them into the file names.
 
 ```mermaid
 flowchart LR
@@ -85,22 +118,8 @@ pdftriage analyze D:\Books
 pdftriage report D:\Books -l SCN
 ```
 
-```
-Report
-┌───────┬───────┬───────┬───────┐
-│ class │ files │ share │ pages │
-├───────┼───────┼───────┼───────┤
-│ TXT   │ 4     │ 33%   │ 70    │
-│ OCR   │ 1     │ 8%    │ 5     │
-│ SCN   │ 2     │ 17%   │ 15    │
-│ MIX   │ 2     │ 17%   │ 30    │
-│ ERR   │ 3     │ 25%   │ 1     │
-│ all   │ 12    │ 100%  │ 121   │
-└───────┴───────┴───────┴───────┘
-SCN files (2):
-  D:\Books\scanned.pdf  5 pages, scanned 100%, ocr 0%
-  D:\Books\stamped_scans.pdf  10 pages, scanned 100%, ocr 0%
-```
+The picture at the top of this page is its output: files and pages per class, and the files of the
+class asked for with `-l`. Add `--csv books.csv` to open the whole list in Excel.
 
 **3. Optionally, tag the file names.** Without `--apply` it only shows what it would do.
 
@@ -120,6 +139,7 @@ Every command has `--help`.
 | `report <folder>` | Summary per class; file lists; CSV export | No |
 | `tag <folder>` | Writes the class into file names | Only with `--apply` |
 | `untag <folder>` / `untag --undo` | Removes tags, or reverts the last renames | Only with `--apply` |
+| `by-pages <folder>` / `by-pages --undo` | Moves PDFs to subfolders by number of pages, or puts them back | Only with `--apply` |
 | `trace <pdf> [folder]...` | Finds the original of a PDF, and the parts and copies made from it | No |
 | `prune [folder]` | Forgets the results of files that were deleted or moved | No (only the database) |
 | `config show` / `set` / `unset` | Shows or changes the settings | No (only the settings file) |
@@ -183,6 +203,8 @@ pdftriage untag D:\Books --apply           # remove the tags, page count include
 pdftriage untag --undo --apply             # revert the last tag or untag run (repeat to go back)
 ```
 
+![Preview of "pdftriage tag": each file and its new name](docs/images/tag.svg)
+
 - **Tagging needs current results.** Only files with an up-to-date result are tagged, so run
   `analyze` first, and again after changing files.
 - **Running `tag` again is safe.** It replaces the tag and never adds a second one. Switching
@@ -210,8 +232,49 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   - If a file is locked when you undo, run `untag --undo --apply` again: it retries those
     files before going back to an earlier run.
   - Files you moved or renamed by hand since are skipped.
+  - The log is shared with [by-pages](#by-pages), so `untag --undo` also puts back its moves.
 - **Results follow the files:** after a rename there is no need to analyze again.
 - **`untag <folder>`** removes any tag in the file names, whoever added it.
+
+### by-pages
+
+```
+pdftriage by-pages D:\Books                          # preview: lists the moves, changes nothing
+pdftriage by-pages D:\Books --apply                  # short.pdf -> 0001_a_0005_paginas\short.pdf
+pdftriage by-pages D:\Books --ranges 1-50,51-200,201+  # your own ranges
+pdftriage by-pages D:\Books --auto --groups 4        # 4 ranges with about as many files each
+pdftriage by-pages --undo --apply                    # put the files of the last run back
+```
+
+Moves the PDFs of a folder to subfolders by their number of pages. It works on its own: there is
+no need to run `analyze` first.
+
+![Preview of "pdftriage by-pages": the subfolders and the files that would go in each](docs/images/by-pages.svg)
+
+```mermaid
+flowchart LR
+    stored["Stored page count<br/>(file not changed)"] --> range{"Which range?"}
+    counted["Counted now<br/>(any other PDF)"] --> range
+    range -->|"3 pages"| a["0001_a_0005_paginas"]
+    range -->|"35 pages"| b["0031_a_0040_paginas"]
+    range -->|"160 pages"| c["0151_o_mas_paginas"]
+```
+
+- **Page counts:** one already in the database is used if the file has not changed since. Any
+  other PDF is opened to count its pages.
+- **Only that folder:** PDFs in its subfolders are not touched, so it can be run again when new
+  files arrive.
+- **Default ranges:** 1-5, 6-10, 11-15, 16-20, 21-30, 31-40, 41-50, 51-100, 101-150 and 151 or
+  more. The subfolders have Spanish names, with zeros so that they sort in
+  order everywhere: `0001_a_0005_paginas`, `0151_o_mas_paginas`.
+- **Left in place and listed:**
+  - files whose name is already taken in the subfolder: nothing is overwritten;
+  - files that cannot be read or need a password;
+  - files whose pages are in none of your `--ranges`;
+  - PDFs with files of other tools beside them, as in [tag](#tag-and-untag), unless you add
+    `--include-linked`.
+- **Undo** also removes the subfolders that end up empty. If you renamed files with `tag` or
+  `untag` after the move, undo that first.
 
 ### trace
 
@@ -224,6 +287,14 @@ pdftriage trace D:\Books\copy.pdf D:\Books --content     # also compare text and
 Finds the relatives of a PDF wherever they are now, whatever their names. It works both ways:
 from the original to its parts and copies, or from any of them to the original. No need to run
 `analyze` first, and no file is changed.
+
+```mermaid
+flowchart LR
+    original["Original<br/>algebra.pdf"] <-->|"cleaned"| clean["Copy, with a mark<br/>that names its original"]
+    original <-->|"split"| p1["Part 1, with its mark"]
+    original <-->|"split"| p2["Part 2, with its mark"]
+    original <-.->|"clue: same /ID or content"| lost["Copy that lost its mark"]
+```
 
 - **Exact matches:** some tools write into each PDF they make the SHA-256 of its original (XMP
   namespace `urn:pdf-provenance:1.0/`). The original must be the same file, byte by byte. If it
@@ -291,8 +362,9 @@ Changing a threshold loses nothing. Results made with other thresholds count as 
 
 ## Where files are kept
 
-`pdftriage` never writes anything next to your PDFs except the renames you ask for. The path of
-the database is printed at the start of every command that uses it; `config show` lists all three.
+`pdftriage` never writes anything next to your PDFs: it only makes the renames and moves you ask
+for. The path of the database is printed at the start of every command that uses it; `config show`
+lists all three.
 
 | What | Windows default | Change it with |
 |---|---|---|
@@ -336,8 +408,8 @@ flowchart TD
    very fast. A page with fonts and no page-sized image is probably text. Any other page goes
    on to level 1.
 2. **Control sample.** About 10 "probably text" pages are spread through the file and checked
-   at level 1. If any of them turns out to be a scan (with or without OCR), level 0 is not reliable for this file, and
-   every page is checked (escalation). `--full` always checks every page.
+   at level 1. If any of them turns out to be a scan (with or without OCR), level 0 is not
+   reliable for this file, and every page is checked (escalation). `--full` always checks every page.
 3. **Level 1** measures how much of the page images really cover and how many characters are
    visible or invisible. It then decides the page kind:
 
@@ -382,7 +454,11 @@ uv sync
 uv run pdftriage --help
 uv run pytest
 uv run ruff check . && uv run ruff format --check . && uv run pyright
+uv run python -m tests.screenshots   # redo the pictures of this page
 ```
+
+The tests make their own PDFs, so no sample files are needed. Found a PDF in the wrong class, or have
+an idea? [Open an issue](https://github.com/dbarretol/pdf-triage-scanned/issues).
 
 ## License
 

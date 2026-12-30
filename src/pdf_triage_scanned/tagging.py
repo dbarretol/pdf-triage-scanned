@@ -5,6 +5,7 @@ object per line, next to the database) so a run can be undone. The cache follows
 their rows move to the new path, so results stay valid.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -56,6 +57,7 @@ class Command(StrEnum):
     TAG = "tag"
     UNTAG = "untag"
     UNDO = "undo"
+    BY_PAGES = "by-pages"  # moves to subfolders (see by_pages.py)
 
 
 # --- Names --------------------------------------------------------------------------------
@@ -121,6 +123,7 @@ class RenamePlan:
     uncounted: int = 0  # tag, only the page count: the pages could not be counted
     not_current: int = 0  # tag: not analyzed, or changed since: run analyze first
     run: str | None = None  # undo: the run being undone
+    command: Command | None = None  # undo: what that run was
     partly_undone: bool = False  # undo: an earlier --undo of this run left files behind
 
     @property
@@ -146,7 +149,7 @@ def _too_long(r: Rename) -> bool:
     return win_len(os.path.basename(r.new)) > MAX_NAME_CHARS or old <= MAX_PATH_CHARS < new
 
 
-def _sort_out(candidates: list[Rename], plan: RenamePlan, *, check_length: bool = True) -> None:
+def sort_out(candidates: list[Rename], plan: RenamePlan, *, check_length: bool = True) -> None:
     """Split ``candidates`` into renames that can be done and the ones to skip.
 
     A target that is taken by a file that is itself being renamed away is not a collision:
@@ -189,7 +192,7 @@ def linked_names(names: Iterable[str]) -> set[str]:
     return linked
 
 
-def _linked_in(folder: str) -> set[str]:
+def linked_in(folder: str) -> set[str]:
     try:
         return linked_names(os.listdir(to_extended(folder)))
     except OSError:
@@ -238,10 +241,10 @@ def plan_tag(
             rename = Rename(row.found.path, _with_name(row.found.path, new_name))
             folder = os.path.dirname(row.found.path)
             if not include_linked and folder not in linked:
-                linked[folder] = _linked_in(folder)
+                linked[folder] = linked_in(folder)
             tied = not include_linked and name.casefold() in linked[folder]
             (plan.linked if tied else candidates).append(rename)
-    _sort_out(candidates, plan)
+    sort_out(candidates, plan)
     return plan
 
 
@@ -254,7 +257,7 @@ def plan_untag(target: Path, *, recursive: bool = True) -> RenamePlan:
         bare = strip_tag(name)
         if bare != name:
             candidates.append(Rename(f.path, _with_name(f.path, bare)))
-    _sort_out(candidates, plan, check_length=False)  # shorter names only
+    sort_out(candidates, plan, check_length=False)  # shorter names only
     return plan
 
 
@@ -327,8 +330,8 @@ class RenameLog:
         return settled
 
     def last_undoable(self) -> tuple[LoggedRun, bool] | None:
-        """The most recent ``tag`` or ``untag`` run with renames not undone yet, reduced to
-        those renames, and whether an earlier undo of it already reverted some."""
+        """The most recent run (``tag``, ``untag`` or ``by-pages``) with renames not undone
+        yet, reduced to those renames, and whether an earlier undo of it already reverted some."""
         settled = self.settled()
         for run in reversed(self.runs()):
             if run.command is Command.UNDO:
@@ -363,18 +366,18 @@ class _LogWriter:
 
 
 def plan_undo(log: RenameLog) -> RenamePlan:
-    """Renames that revert the last ``tag`` or ``untag`` run, newest rename first."""
+    """Renames that revert the last ``tag``, ``untag`` or ``by-pages`` run, newest rename first."""
     plan = RenamePlan()
     found = log.last_undoable()
     if found is None:
         return plan
     last, plan.partly_undone = found
-    plan.run = last.run
+    plan.run, plan.command = last.run, last.command
     candidates: list[Rename] = []
     for r in reversed(last.renames):
         back = Rename(r.new, r.old)
         (candidates if _exists(back.old) else plan.missing).append(back)
-    _sort_out(candidates, plan, check_length=False)  # these were the names before
+    sort_out(candidates, plan, check_length=False)  # these were the names before
     return plan
 
 
@@ -389,6 +392,11 @@ class Applied:
     run: str | None = None
 
 
+def _drop_if_empty(folder: str) -> None:
+    with contextlib.suppress(OSError):  # not empty, or in use
+        os.rmdir(to_extended(folder))
+
+
 def apply_plan(
     plan: RenamePlan, log: RenameLog, command: Command, cache: Cache | None = None
 ) -> Applied:
@@ -396,6 +404,8 @@ def apply_plan(
 
     Never overwrites: a target taken at rename time is reported as a collision. Renames whose
     target is freed by another rename of the plan wait for it.
+
+    ``by-pages`` creates the subfolders it moves files to. Undoing it removes them if empty.
     """
     result = Applied()
     undoes = plan.run if command is Command.UNDO else None
@@ -412,6 +422,8 @@ def apply_plan(
                         waiting.append(r)
                         continue
                     try:
+                        if command is Command.BY_PAGES:
+                            os.makedirs(to_extended(os.path.dirname(r.new)), exist_ok=True)
                         os.rename(to_extended(r.old), to_extended(r.new))
                     except OSError as exc:
                         result.failed.append((r, exc.strerror or str(exc)))
@@ -424,6 +436,12 @@ def apply_plan(
                     result.collisions.extend(waiting)
                     break
                 pending = waiting
+            if command is Command.BY_PAGES:  # subfolders made for files that did not move
+                for folder in {os.path.dirname(r.new) for r, _ in result.failed}:
+                    _drop_if_empty(folder)
+            elif undoes and plan.command is Command.BY_PAGES:
+                for folder in {os.path.dirname(r.old) for r in result.done}:
+                    _drop_if_empty(folder)
             if undoes:  # given up for good, so they do not hold back earlier runs
                 for r in plan.missing:
                     writer.add(r, skipped="missing")

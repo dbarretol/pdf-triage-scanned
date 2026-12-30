@@ -26,6 +26,14 @@ from rich.text import Text
 
 from pdf_triage_scanned import __version__
 from pdf_triage_scanned.batch import DEFAULT_TIMEOUT, Outcome, run_batch
+from pdf_triage_scanned.by_pages import (
+    DEFAULT_GROUPS,
+    DEFAULT_RANGES,
+    MovePlan,
+    RangeError,
+    parse_ranges,
+    plan_moves,
+)
 from pdf_triage_scanned.cache import Cache, CacheError
 from pdf_triage_scanned.classify import classifier_id
 from pdf_triage_scanned.config import (
@@ -552,9 +560,11 @@ def _shown(path: str, base: Path | None) -> str:
 
 
 def _common_folder(renames: list[Rename]) -> Path | None:
-    """Deepest folder holding every file of ``renames``, to show shorter paths."""
+    """Deepest folder holding every file of ``renames``, before and after, to show shorter paths."""
     try:
-        return Path(os.path.commonpath([os.path.dirname(r.old) for r in renames]))
+        return Path(
+            os.path.commonpath([os.path.dirname(p) for r in renames for p in (r.old, r.new)])
+        )
     except ValueError:  # none, or on different drives
         return None
 
@@ -585,23 +595,26 @@ def _print_plan(plan: RenamePlan, base: Path | None, show_all: bool) -> None:
 def _apply(
     plan: RenamePlan, log: RenameLog, command: Command, cache: Cache | None, base: Path | None
 ) -> None:
+    moving = Command.BY_PAGES in (command, plan.command)
+    undo = f"pdftriage {'by-pages' if moving else 'untag'} --undo --apply"
     try:
         applied = apply_plan(plan, log, command, cache)
     except OSError as exc:  # the log cannot be written
         err.print(f"[red]Cannot write the rename log {_esc(str(log.path))}: {_esc(str(exc))}[/]")
         raise typer.Exit(code=2) from exc
-    out.print(f"Renamed {_files(len(applied.done))}. Log: {_esc(str(log.path))}")
+    done = "Moved" if moving else "Renamed"
+    out.print(f"{done} {_files(len(applied.done))}. Log: {_esc(str(log.path))}")
     if applied.collisions:
         out.print(f"[yellow]Skipped, the new name was taken ({len(applied.collisions)}):[/]")
         _list_renames(applied.collisions, base, _MAX_LISTED)
     if applied.failed:
-        out.print(f"[red]Could not rename ({len(applied.failed)}):[/]")
+        out.print(f"[red]Could not {'move' if moving else 'rename'} ({len(applied.failed)}):[/]")
         for r, reason in applied.failed[:_MAX_LISTED]:
             out.print(f"  {_shown(r.old, base)}: {_esc(reason)}")
     if applied.done and command is not Command.UNDO:
-        out.print("To undo: pdftriage untag --undo --apply")
+        out.print(f"To undo: {undo}")
     if applied.failed and command is Command.UNDO:
-        out.print("[yellow]Run 'pdftriage untag --undo --apply' again to retry them.[/]")
+        out.print(f"[yellow]Run '{undo}' again to retry them.[/]")
 
 
 @app.command()
@@ -692,7 +705,8 @@ def untag(
     undo: Annotated[
         bool,
         typer.Option(
-            "--undo", help="Revert the last 'tag' or 'untag' run from the log (no folder)."
+            "--undo",
+            help="Revert the last run that renamed or moved files, from the log (no folder).",
         ),
     ] = False,
     apply: ApplyOption = False,
@@ -709,32 +723,199 @@ def untag(
         raise typer.Exit(code=2)
     db_path = _db_path(db, _load_settings())
     log = RenameLog(log_path(db_path))
-    base = path
     if undo:
-        plan = plan_undo(log)
-        if plan.run is None:
-            out.print(f"Nothing to undo in {_esc(str(log.path))}.")
-            return
-        again = ", what an earlier --undo left" if plan.partly_undone else ""
-        out.print(f"Undoing run {plan.run}{again}.")
-        base = _common_folder(plan.renames + plan.skipped)
-        if base is not None:
-            out.print(f"Folder: {_esc(str(base))}")
-    else:
-        assert path is not None
-        plan = plan_untag(path, recursive=recursive)
-    _print_plan(plan, base, show_all)
-    if undo and plan.skipped:
-        out.print("[yellow]Skipped files are not tried again by a later --undo.[/]")
-    if not plan.renames and not (undo and plan.skipped):
+        _undo(plan_undo(log), log, db_path, apply=apply, show_all=show_all)
+        return
+    assert path is not None
+    plan = plan_untag(path, recursive=recursive)
+    _print_plan(plan, path, show_all)
+    if not plan.renames:
         out.print("Nothing to rename.")
-        return
-    if not apply:
+    elif not apply:
         out.print("[yellow]Preview only: run again with --apply to rename.[/]")
+    else:
+        with _stored_results(db_path) as cache:
+            _apply(plan, log, Command.UNTAG, cache, path)
+
+
+def _stored_results(db_path: Path) -> contextlib.AbstractContextManager[Cache | None]:
+    """The results database if there is one to use, so results follow the files. These
+    commands work without it, so they never create it, nor recreate an older one."""
+    return Cache.open_existing(db_path) or contextlib.nullcontext()
+
+
+def _undo(plan: RenamePlan, log: RenameLog, db_path: Path, *, apply: bool, show_all: bool) -> None:
+    """Show, and with ``apply`` do, what reverts the last run in the log."""
+    if plan.run is None:
+        out.print(f"Nothing to undo in {_esc(str(log.path))}.")
         return
-    # Results follow the files, if there are any: untag never creates the database.
-    with Cache(db_path) if db_path.exists() else contextlib.nullcontext() as cache:
-        _apply(plan, log, Command.UNDO if undo else Command.UNTAG, cache, base)
+    again = ", what an earlier --undo left" if plan.partly_undone else ""
+    out.print(f"Undoing run {plan.run} ({plan.command}){again}.")
+    base = _common_folder(plan.renames + plan.skipped)
+    if base is not None:
+        out.print(f"Folder: {_esc(str(base))}")
+    _print_plan(plan, base, show_all)
+    if plan.skipped:
+        out.print("[yellow]Skipped files are not tried again by a later --undo.[/]")
+    if not apply:
+        out.print("[yellow]Preview only: run again with --apply to put them back.[/]")
+        return
+    with _stored_results(db_path) as cache:
+        _apply(plan, log, Command.UNDO, cache, base)
+
+
+def _print_moves(plan: MovePlan, folder: Path, show_all: bool) -> None:
+    limit = None if show_all else _MAX_LISTED
+
+    def listing(title: str, lines: list[str]) -> None:
+        if lines:
+            out.print(f"[yellow]{title} ({len(lines)}):[/]")
+            for line in lines[:limit]:
+                out.print(f"  {line}")
+            if limit is not None and len(lines) > limit:
+                out.print(f"  ... and {len(lines) - limit} more (--show-all lists them)")
+
+    def named(path: str) -> str:
+        pages = plan.pages[path]
+        return f"{_shown(path, folder)}  [dim]{pages} page{'' if pages == 1 else 's'}[/]"
+
+    if plan.renames:
+        table = Table(title="Folders", title_justify="left")
+        table.add_column("folder")
+        table.add_column("files", justify="right")
+        for r in plan.ranges:
+            moved = sum(os.path.basename(os.path.dirname(m.new)) == r.folder for m in plan.renames)
+            if moved:
+                table.add_row(r.folder, str(moved))
+        out.print(table)
+        out.print(f"{_files(len(plan.renames))} to move:")
+        by_pages = sorted(plan.renames, key=lambda m: plan.pages[m.old])
+        for m in by_pages[:limit]:
+            target = _esc(os.path.basename(os.path.dirname(m.new)))
+            out.print(f"  {named(m.old)}  [dim]->[/]  {target}")
+        if limit is not None and len(by_pages) > limit:
+            out.print(f"  ... and {len(by_pages) - limit} more (--show-all lists them)")
+    listing(
+        "Skipped, the subfolder already has a file with that name",
+        [f"{named(m.old)}  [dim]->[/]  {_shown(m.new, folder)}" for m in plan.collisions],
+    )
+    listing(
+        f"Skipped, the path would pass {MAX_PATH_CHARS} characters",
+        [named(m.old) for m in plan.too_long],
+    )
+    listing(
+        "Left in place, tied by name to files beside them (--include-linked moves them too)",
+        [named(m.old) for m in plan.linked],
+    )
+    listing("Left in place, in none of the ranges", [named(p) for p in plan.no_range])
+    listing(
+        "Left in place, their pages could not be counted",
+        [f"{_shown(p, folder)}: {_esc(why)}" for p, why in plan.unreadable],
+    )
+    if plan.cloud_only:
+        out.print(f"[yellow]Skipped {_files(plan.cloud_only)} online-only (cloud).[/]")
+
+
+@app.command("by-pages")
+def by_pages_command(
+    folder: Annotated[
+        Path | None,
+        typer.Argument(callback=_existing, help="Folder whose PDFs to move (not its subfolders)."),
+    ] = None,
+    ranges: Annotated[
+        str | None,
+        typer.Option(
+            "--ranges",
+            help="Page ranges, one subfolder each: '1-10,11-50,51+'. Default: "
+            + ",".join(f"{r.first}-{r.last}" if r.last else f"{r.first}+" for r in DEFAULT_RANGES),
+        ),
+    ] = None,
+    auto: Annotated[
+        bool,
+        typer.Option("--auto", help="Work out the ranges, with about as many files in each."),
+    ] = False,
+    groups: Annotated[
+        int | None,
+        typer.Option(
+            "--groups", min=1, help=f"With --auto, how many ranges. Default: {DEFAULT_GROUPS}."
+        ),
+    ] = None,
+    include_linked: Annotated[
+        bool,
+        typer.Option(
+            "--include-linked",
+            help="Also move PDFs that have another tool's copies or work files beside them.",
+        ),
+    ] = False,
+    undo: Annotated[
+        bool, typer.Option("--undo", help="Put back the files of the last run (no folder).")
+    ] = False,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Move the files. Without it, only shows the moves.")
+    ] = False,
+    db: DbOption = None,
+    show_all: Annotated[
+        bool, typer.Option("--show-all", help=f"List every file, not only the first {_MAX_LISTED}.")
+    ] = False,
+) -> None:
+    """Move PDFs to subfolders by number of pages. Only shows the moves unless --apply.
+
+    Works on its own: no need to run 'analyze' first. A page count already stored is used if the
+    file has not changed; any other PDF is opened to count its pages.
+
+    Files are never overwritten, and every move is logged and can be undone with --undo.
+    """
+    if undo == (folder is not None):
+        err.print("[red]Give a folder, or --undo (which takes no folder).[/]")
+        raise typer.Exit(code=2)
+    if ranges is not None and (auto or groups is not None):
+        err.print("[red]Give --ranges or --auto, not both.[/]")
+        raise typer.Exit(code=2)
+    if groups is not None and not auto:
+        err.print("[red]--groups goes with --auto.[/]")
+        raise typer.Exit(code=2)
+    try:
+        wanted = parse_ranges(ranges) if ranges is not None else DEFAULT_RANGES
+    except RangeError as exc:
+        err.print(f"[red]Bad --ranges: {_esc(str(exc))}.[/]")
+        raise typer.Exit(code=2) from exc
+    if folder is not None and not folder.is_dir():
+        err.print(f"[red]Not a folder: {_esc(str(folder))}[/]")
+        raise typer.Exit(code=2)
+
+    db_path = _db_path(db, _load_settings())
+    log = RenameLog(log_path(db_path))
+    if folder is None:
+        back = plan_undo(log)
+        if back.command not in (None, Command.BY_PAGES):
+            out.print(
+                f"The last run was '{back.command}', not 'by-pages'. Runs are undone in order: "
+                "revert it first with 'pdftriage untag --undo'."
+            )
+            raise typer.Exit(code=1)
+        _undo(back, log, db_path, apply=apply, show_all=show_all)
+        return
+
+    with _stored_results(db_path) as cache:
+        with _progress() as progress:
+            task = progress.add_task("Counting pages", total=None)
+            plan = plan_moves(
+                folder,
+                cache,
+                ranges=wanted,
+                groups=(groups or DEFAULT_GROUPS) if auto else None,
+                include_linked=include_linked,
+                on_progress=lambda done, total: progress.update(task, completed=done, total=total),
+            )
+        opened = len(plan.pages) - plan.from_cache
+        out.print(f"Page counts: {plan.from_cache} already stored, {opened} read now.")
+        _print_moves(plan, folder, show_all)
+        if not plan.renames:
+            out.print("Nothing to move.")
+        elif not apply:
+            out.print("[yellow]Preview only: run again with --apply to move them.[/]")
+        else:
+            _apply(plan, log, Command.BY_PAGES, cache, folder)
 
 
 def _print_seen(seen: Seen, note: str = "") -> None:

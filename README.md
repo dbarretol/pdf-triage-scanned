@@ -28,7 +28,7 @@ in Explorer, and tells you exactly which files still need OCR.
 
 - [Install](#install)
 - [Quick start](#quick-start)
-- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [prune](#prune) · [config](#config)
+- [Commands](#commands): [analyze](#analyze) · [report](#report) · [tag and untag](#tag-and-untag) · [trace](#trace) · [prune](#prune) · [config](#config)
 - [Where files are kept](#where-files-are-kept)
 - [How a PDF is classified](#how-a-pdf-is-classified)
 - [Limitations](#limitations)
@@ -118,6 +118,7 @@ Every command has `--help`.
 | `report <folder>` | Summary per class; file lists; CSV export | No |
 | `tag <folder>` | Writes the class into file names | Only with `--apply` |
 | `untag <folder>` / `untag --undo` | Removes tags, or reverts the last renames | Only with `--apply` |
+| `trace <pdf> [folder]...` | Finds the original of a PDF, and the parts and copies made from it | No |
 | `prune [folder]` | Forgets the results of files that were deleted or moved | No (only the database) |
 | `config show` / `set` / `unset` | Shows or changes the settings | No (only the settings file) |
 
@@ -209,6 +210,29 @@ pdftriage untag --undo --apply             # revert the last tag or untag run (r
   - Files you moved or renamed by hand since are skipped.
 - **Results follow the files:** after a rename there is no need to analyze again.
 - **`untag <folder>`** removes any tag in the file names, whoever added it.
+
+### trace
+
+```
+pdftriage trace D:\Books\algebra.pdf                     # what was made from it, in D:\Books
+pdftriage trace D:\Books\unit3\algebra_03.pdf D:\Books   # where its original is
+pdftriage trace D:\Books\copy.pdf D:\Books --content     # also compare text and images
+```
+
+Finds the relatives of a PDF wherever they are now, whatever their names. It works both ways:
+from the original to its parts and copies, or from any of them to the original. No need to run
+`analyze` first, and no file is changed.
+
+- **Exact matches:** some tools, such as [pdfcleaver](https://github.com/dbarretol/pdfcleaver),
+  write into each PDF they make the SHA-256 of its original. The original must be the same file,
+  byte by byte. If it was not found, its old name is shown when a work file of those tools
+  (`book_clean.json`...) tells it.
+- **Clues, not proof** are listed apart: PDFs with the same internal identifier (`/ID`), which
+  most programs keep, for copies that lost their mark.
+- **`--content`** adds as clues the PDFs with much of their text or images in common. It reads
+  every page, so it takes minutes on large folders. Scans have no text to compare, and images
+  that were cropped or saved again no longer match.
+- Without a folder, it searches the one the PDF is in, with its subfolders.
 
 ### prune
 

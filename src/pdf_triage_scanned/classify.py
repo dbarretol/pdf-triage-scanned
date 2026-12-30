@@ -28,7 +28,7 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 # Bump when the classification rules change (code, not thresholds): cached results made by
 # other rules are then analyzed again. Threshold changes are caught by classifier_id().
-CLASSIFIER_VERSION = 5
+CLASSIFIER_VERSION = 6
 
 
 def classifier_id(th: Thresholds = DEFAULT_THRESHOLDS) -> str:
@@ -118,6 +118,15 @@ def level0_page(
 # --- Level 1 -----------------------------------------------------------------------------
 
 
+def _unrotated_rect(page: pymupdf.Page) -> pymupdf.Rect:
+    """The visible page before its ``/Rotate`` is applied.
+
+    ``page.rect`` is rotated, but the boxes from ``get_image_info``, ``get_bboxlog`` and
+    ``get_texttrace`` are not: compare them with this one.
+    """
+    return page.rect * page.derotation_matrix
+
+
 def _clip(box: Sequence[float], page: Box) -> Box | None:
     x0, y0 = max(box[0], page[0]), max(box[1], page[1])
     x1, y1 = min(box[2], page[2]), min(box[3], page[3])
@@ -170,7 +179,7 @@ def drawn_images(page: pymupdf.Page, resources: ResourceImages | None = None) ->
     Each one gets its xref if exactly one image in ``resources`` has its size. PyMuPDF can
     give xrefs itself, but it decodes and hashes every image to do it (~0.5 s per page).
     """
-    rect = page.rect
+    rect = _unrotated_rect(page)
     page_box: Box = (rect.x0, rect.y0, rect.x1, rect.y1)
     drawn: list[DrawnImage] = []
     for info in page.get_image_info():
@@ -263,7 +272,8 @@ def _opaque_covers(
     So are images drawn where a box of ``ignore`` is (rounded with ``_key``) and, given
     ``alphas`` (from ``_image_alphas``), images drawn with an opacity below 1.
     """
-    page_area = abs(page.rect)
+    page_rect = _unrotated_rect(page)
+    page_area = abs(page_rect)
     masked = {_key(info["bbox"]) for info in page.get_image_info() if info.get("has-mask")}
     log = page.get_bboxlog()
     if alphas is not None and len(alphas) != sum(kind == "fill-image" for kind, _ in log):
@@ -276,8 +286,8 @@ def _opaque_covers(
         alpha = next(images, 1.0) if kind == "fill-image" else 1.0
         if alpha < 1 or _key(box) in masked:
             continue
-        rect = pymupdf.Rect(box) & page.rect
-        if _key(rect) in ignore:
+        rect = pymupdf.Rect(box) & page_rect
+        if _key((rect.x0, rect.y0, rect.x1, rect.y1)) in ignore:
             continue
         if page_area > 0 and abs(rect) >= min_share * page_area:
             covers.append((seqno, rect))

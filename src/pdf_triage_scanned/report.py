@@ -5,6 +5,7 @@ Nothing here opens a PDF: it only lists folders and reads the cache.
 
 import csv
 import os
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -161,7 +162,10 @@ class PrunePlan:
     unreachable: list[str] = field(default_factory=list)  # drive or share not available: kept
 
 
-def _is_under(path: str, folder: str) -> bool:
+def _is_under(path: str, folder: str, *, any_accents: bool = False) -> bool:
+    """``any_accents``: take the two ways of storing an accent (NFC and NFD) as the same."""
+    if any_accents:
+        path, folder = (unicodedata.normalize("NFC", p) for p in (path, folder))
     p, f = os.path.normcase(path), os.path.normcase(folder).rstrip("\\/")
     return p == f or p.startswith(f + os.sep)
 
@@ -171,12 +175,16 @@ def plan_prune(paths: Iterable[str], under: Path | None = None) -> PrunePlan:
 
     A path whose drive or network share is not available right now (USB disk unplugged,
     offline share) is never treated as deleted: it goes to ``unreachable``.
+
+    If ``under`` is gone, the disk cannot tell how its accents were stored, so both forms
+    match. If it exists, only its exact name does: the other form may be another folder.
     """
     folder = str(under.resolve()) if under is not None else None
+    gone = folder is not None and not os.path.lexists(to_extended(folder))
     roots: dict[str, bool] = {}
     plan = PrunePlan()
     for path in paths:
-        if folder is not None and not _is_under(path, folder):
+        if folder is not None and not _is_under(path, folder, any_accents=gone):
             continue
         if os.path.lexists(to_extended(path)):
             continue

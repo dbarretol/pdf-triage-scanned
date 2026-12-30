@@ -22,6 +22,7 @@ from pdf_triage_scanned.tagging import (
     apply_plan,
     counted_name,
     has_page_count,
+    linked_names,
     plan_tag,
     plan_undo,
     plan_untag,
@@ -223,6 +224,44 @@ def test_tag_pages_only(folder: Path, cache: Cache, log: RenameLog) -> None:
 
     apply_plan(plan_undo(log), log, Command.UNDO, cache)
     assert _names(folder) == original
+
+
+@pytest.mark.parametrize(
+    ("names", "linked"),
+    [
+        (["a.pdf", "b.pdf", "a.json", "a_clean.txt"], set()),
+        (["a.pdf", "a_clean.json"], {"a.pdf"}),  # work not finished
+        (["A.pdf", "a_CLEAN.pdf", "b.pdf"], {"a.pdf", "a_clean.pdf"}),
+        (["a.pdf", "a_declutter_untypeset.pdf"], {"a.pdf", "a_declutter_untypeset.pdf"}),
+        (["a_clean.pdf", "a_clean_untypeset.json"], {"a_clean.pdf"}),
+        (["a.pdf", "a_declutter_removed.json"], {"a.pdf"}),
+        (["a.pdf", "a_nofigs_2.pdf"], {"a.pdf", "a_nofigs_2.pdf"}),
+        (["a.pdf", "a_FIGS"], {"a.pdf"}),  # a folder
+        (["a_clean.pdf", "a_clean.json"], set()),  # the original is not here
+        (["[SCN] a [9p].pdf", "[SCN] a [9p]_clean.json"], {"[scn] a [9p].pdf"}),
+    ],
+)
+def test_linked_names(names: list[str], linked: set[str]) -> None:
+    assert linked_names(names) == linked
+
+
+def test_linked_files_are_left_alone(
+    folder: Path, cache: Cache, log: RenameLog, sample_pdfs: dict[str, Path]
+) -> None:
+    (folder / "scanned_clean.pdf").write_bytes(sample_pdfs["scanned"].read_bytes())
+    (folder / "sub" / "ocr_untypeset.json").write_text("{}")
+    _analyze_all(cache, folder)
+    for pages, pages_only in ((False, False), (True, False), (False, True)):
+        plan = plan_tag(cache, folder, pages=pages, pages_only=pages_only)
+        linked = {Path(r.old).name for r in plan.linked}
+        assert linked == {"scanned.pdf", "scanned_clean.pdf", "ocr.pdf"}
+        assert not linked & {Path(r.old).name for r in plan.renames}
+    assert not plan_tag(cache, folder, include_linked=True).linked
+
+    apply_plan(plan_tag(cache, folder), log, Command.TAG, cache)
+    assert {"[TXT] text.pdf", "scanned.pdf", "scanned_clean.pdf", "sub/ocr.pdf"} <= _names(folder)
+    apply_plan(plan_tag(cache, folder, include_linked=True), log, Command.TAG, cache)
+    assert {"[SCN] scanned_clean.pdf", "sub/[OCR] ocr.pdf"} <= _names(folder)
 
 
 def test_only_current_results_are_tagged(folder: Path, cache: Cache) -> None:

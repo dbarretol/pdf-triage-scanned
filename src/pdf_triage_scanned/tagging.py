@@ -9,7 +9,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -37,6 +37,14 @@ _PREFIX_RE = re.compile(rf"^\[(?:{_CODE})\] ")
 _SUFFIX_RE = re.compile(rf" \[(?:{_CODE}|\d+p)\]$", re.ASCII)
 # The page count is always a suffix, even if a class tag follows it.
 _PAGES_RE = re.compile(rf" \[\d+p\]((?: \[(?:{_CODE})\])*)$", re.ASCII)
+
+# What other tools add to the name of a PDF for the copies and work files they write beside it:
+# exam.pdf, exam_clean.json, exam_clean.pdf, exam_clean_untypeset.pdf, exam_FIGS (a folder)...
+_STEP_RE = re.compile(
+    r"_(?:declutter|clean|untypeset|preview|removed|prep|split|(?:nofigs|figs)(?:_\d+)?)$",
+    re.ASCII,
+)
+_FOLDER_STEP_RE = re.compile(r"_figs(?:_\d+)?$", re.ASCII)
 
 
 class Position(StrEnum):
@@ -108,6 +116,7 @@ class RenamePlan:
     collisions: list[Rename] = field(default_factory=list)  # another file has the new name
     too_long: list[Rename] = field(default_factory=list)  # name or path over the limit
     missing: list[Rename] = field(default_factory=list)  # undo: the file is not there now
+    linked: list[Rename] = field(default_factory=list)  # tag: tied by name to files beside it
     unchanged: int = 0  # tag: already has the right name
     uncounted: int = 0  # tag, only the page count: the pages could not be counted
     not_current: int = 0  # tag: not analyzed, or changed since: run analyze first
@@ -159,6 +168,34 @@ def _with_name(path: str, name: str) -> str:
     return os.path.join(os.path.dirname(path), name)
 
 
+def linked_names(names: Iterable[str]) -> set[str]:
+    """Of the ``names`` in a folder, the PDFs tied by name to another file there, casefolded:
+    a PDF with copies or work files of other tools beside it, and those copies. Renaming one
+    of them would hide from those tools that they go together."""
+    folder = {name.casefold() for name in names}
+    linked: set[str] = set()
+    for name in folder:
+        stem, ext = os.path.splitext(name)
+        if ext not in (".pdf", ".json"):
+            if not _FOLDER_STEP_RE.search(name):
+                continue
+            stem = name
+        while step := _STEP_RE.search(stem):
+            stem = stem[: step.start()]
+            if f"{stem}.pdf" in folder:
+                linked.add(f"{stem}.pdf")
+                if ext == ".pdf":
+                    linked.add(name)
+    return linked
+
+
+def _linked_in(folder: str) -> set[str]:
+    try:
+        return linked_names(os.listdir(to_extended(folder)))
+    except OSError:
+        return set()
+
+
 def plan_tag(
     cache: Cache,
     target: Path,
@@ -168,16 +205,19 @@ def plan_tag(
     detail: bool = False,
     pages: bool = False,
     pages_only: bool = False,
+    include_linked: bool = False,
 ) -> RenamePlan:
     """Renames that give every file under ``target`` with a valid result its class tag.
 
     ``pages`` adds the page count. A name that already has one keeps it, brought up to date.
     Files whose pages could not be counted get none. ``pages_only`` writes just the count and
-    leaves class tags as they are.
+    leaves class tags as they are. Files tied by name to others beside them (``linked_names``)
+    are left as they are, unless ``include_linked``.
     """
     report = build_report(cache, target, recursive=recursive)
     plan = RenamePlan()
     candidates: list[Rename] = []
+    linked: dict[str, set[str]] = {}  # per folder
     for row in report.rows:
         c = row.cached
         if row.status is not Status.CURRENT or c is None:
@@ -195,7 +235,12 @@ def plan_tag(
         elif new_name == name:
             plan.unchanged += 1
         else:
-            candidates.append(Rename(row.found.path, _with_name(row.found.path, new_name)))
+            rename = Rename(row.found.path, _with_name(row.found.path, new_name))
+            folder = os.path.dirname(row.found.path)
+            if not include_linked and folder not in linked:
+                linked[folder] = _linked_in(folder)
+            tied = not include_linked and name.casefold() in linked[folder]
+            (plan.linked if tied else candidates).append(rename)
     _sort_out(candidates, plan)
     return plan
 

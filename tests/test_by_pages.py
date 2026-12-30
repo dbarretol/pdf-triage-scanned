@@ -57,11 +57,24 @@ def books(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize(
     ("pages", "folder"),
-    [(1, "1_a_5_paginas"), (5, "1_a_5_paginas"), (6, "6_a_10_paginas"), (100, "51_a_100_paginas"),
-     (150, "101_a_150_paginas"), (151, "151_o_mas_paginas"), (9999, "151_o_mas_paginas")],
-)  # fmt: skip
+    [
+        (1, "0001_a_0005_paginas"),
+        (5, "0001_a_0005_paginas"),
+        (6, "0006_a_0010_paginas"),
+        (100, "0051_a_0100_paginas"),
+        (150, "0101_a_0150_paginas"),
+        (151, "0151_o_mas_paginas"),
+        (9999, "0151_o_mas_paginas"),
+    ],
+)
 def test_default_ranges(pages: int, folder: str) -> None:
     assert [r.folder for r in DEFAULT_RANGES if pages in r] == [folder]
+
+
+def test_folder_names_sort_in_page_order() -> None:
+    names = [r.folder for r in DEFAULT_RANGES]
+    assert names == sorted(names)
+    assert PageRange(9000, 12000).folder == "9000_a_12000_paginas"
 
 
 @pytest.mark.parametrize("text", ["1-10, 11-50 ,51+", "1-10,11-50,51-"])
@@ -96,7 +109,7 @@ def test_preview_changes_nothing(books: Path, isolated_db: Path) -> None:
     before = _tree(books)
     output = _run("by-pages", books)
     assert "Preview only" in output
-    assert "1_a_5_paginas" in output
+    assert "0001_a_0005_paginas" in output
     assert "0 already stored, 3 read now" in output
     assert _tree(books) == before
     assert not isolated_db.exists()
@@ -106,9 +119,9 @@ def test_moves_without_analyze_and_undo(books: Path, isolated_db: Path) -> None:
     before = _tree(books)
     assert "by-pages --undo --apply" in _run("by-pages", books, "--apply")
     assert [p for p in _tree(books) if p.lower().endswith(".pdf")] == [
-        "11_a_15_paginas/medium.PDF",
-        "151_o_mas_paginas/long.pdf",
-        "1_a_5_paginas/short.pdf",
+        "0001_a_0005_paginas/short.pdf",
+        "0011_a_0015_paginas/medium.PDF",
+        "0151_o_mas_paginas/long.pdf",
         "sub/inner.pdf",  # subfolders are left alone
     ]
     assert not isolated_db.exists()
@@ -133,14 +146,14 @@ def test_stored_page_counts_are_used(books: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(by_pages, "count_pages", spy)
     assert "2 already stored, 1 read now" in _run("by-pages", books, "--apply")
     assert opened == ["short.pdf"]
-    assert (books / "6_a_10_paginas" / "short.pdf").exists()
+    assert (books / "0006_a_0010_paginas" / "short.pdf").exists()
 
 
 def test_results_follow_the_files(books: Path, isolated_db: Path) -> None:
     _run("analyze", books)
     _run("by-pages", books, "--apply")
     with Cache(isolated_db) as cache:
-        assert str(books / "1_a_5_paginas" / "short.pdf") in cache.paths()
+        assert str(books / "0001_a_0005_paginas" / "short.pdf") in cache.paths()
         assert str(books / "short.pdf") not in cache.paths()
     _run("by-pages", "--undo", "--apply")
     with Cache(isolated_db) as cache:
@@ -168,7 +181,7 @@ def test_a_database_it_cannot_use_is_left_alone(books: Path, isolated_db: Path, 
 
 
 def test_never_overwrites(books: Path) -> None:
-    taken = _pdf(books / "1_a_5_paginas" / "short.pdf", 1)
+    taken = _pdf(books / "0001_a_0005_paginas" / "short.pdf", 1)
     before = taken.read_bytes()
     assert "already has a file with that name" in _run("by-pages", books, "--apply")
     assert taken.read_bytes() == before
@@ -190,13 +203,13 @@ def test_files_of_other_tools_stay_together(books: Path) -> None:
     assert "tied by name" in _run("by-pages", books, "--apply")
     assert (books / "short.pdf").exists()
     _run("by-pages", books, "--apply", "--include-linked")
-    assert (books / "1_a_5_paginas" / "short.pdf").exists()
+    assert (books / "0001_a_0005_paginas" / "short.pdf").exists()
 
 
 def test_custom_ranges(books: Path) -> None:
     output = _run("by-pages", books, "--ranges", "1-20,21-100", "--apply")
     assert "in none of the ranges (1)" in output
-    assert (books / "1_a_20_paginas" / "medium.PDF").exists()
+    assert (books / "0001_a_0020_paginas" / "medium.PDF").exists()
     assert (books / "long.pdf").exists()
 
 
@@ -204,8 +217,8 @@ def test_auto(books: Path) -> None:
     plan = plan_moves(books, groups=2)
     assert plan.ranges == (PageRange(2, 12), PageRange(160, None))
     _run("by-pages", books, "--auto", "--groups", "2", "--apply")
-    assert (books / "2_a_12_paginas" / "short.pdf").exists()
-    assert (books / "160_o_mas_paginas" / "long.pdf").exists()
+    assert (books / "0002_a_0012_paginas" / "short.pdf").exists()
+    assert (books / "0160_o_mas_paginas" / "long.pdf").exists()
 
 
 def test_a_failed_move_leaves_no_empty_folder(books: Path, monkeypatch: pytest.MonkeyPatch) -> None:

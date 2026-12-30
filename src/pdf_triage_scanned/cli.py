@@ -60,6 +60,7 @@ from pdf_triage_scanned.tagging import (
     plan_undo,
     plan_untag,
 )
+from pdf_triage_scanned.trace import Seen, Trace, TraceError, add_content_clues, trace
 
 app = typer.Typer(
     name="pdftriage",
@@ -734,6 +735,124 @@ def untag(
     # Results follow the files, if there are any: untag never creates the database.
     with Cache(db_path) if db_path.exists() else contextlib.nullcontext() as cache:
         _apply(plan, log, Command.UNDO if undo else Command.UNTAG, cache, base)
+
+
+def _print_seen(seen: Seen, note: str = "") -> None:
+    pages = "" if seen.pages is None else f"  {seen.pages} pages"
+    out.print(f"  {_esc(seen.found.path)}[dim]{pages}{'  ' if note else ''}{_esc(note)}[/]")
+
+
+def _print_trace(result: Trace) -> None:
+    me = result.target
+    _print_seen(me)
+    if me.mark is not None:
+        by = f", made with {' > '.join(me.mark.tools)}" if me.mark.tools else ""
+        out.print(f"It is a copy{_esc(by)}. Its mark names its original.")
+    elif not result.is_original:
+        out.print("It is a copy: a work file beside the PDFs names its original.")
+    else:
+        out.print("It has no mark: it is an original, or a copy that lost its mark.")
+
+    if result.originals:
+        title = "Same file, byte by byte" if result.is_original else "Original"
+        out.print(f"[green]{title} ({len(result.originals)}):[/]")
+        for seen in result.originals:
+            _print_seen(seen)
+    elif not result.is_original:
+        out.print("[yellow]The original is not in the folders searched.[/]")
+        if result.origin_names:
+            out.print(f"Its name was: {_esc(', '.join(result.origin_names))}")
+
+    if result.derived:
+        title = "Made from it" if result.is_original else "Other copies of the same original"
+        out.print(f"[green]{title} ({len(result.derived)}):[/]")
+        for seen in result.derived:
+            assert seen.mark is not None
+            tools = " > ".join(seen.mark.tools)
+            direct = not result.is_original and seen.mark.source == result.sha256
+            _print_seen(seen, f"{tools}{', made from this PDF' if direct else ''}")
+    if result.clues or result.clue_names:
+        out.print(f"[yellow]Clues, not proof ({len(result.clues) + len(result.clue_names)}):[/]")
+        for clue in result.clues:
+            _print_seen(clue.seen, "; ".join(clue.reasons))
+        for name in result.clue_names:
+            out.print(f"  A work file says that an original with this /ID was named {_esc(name)}")
+    if not (result.originals or result.derived or result.clues or result.clue_names):
+        out.print("No relatives found.")
+
+
+@app.command("trace")
+def trace_command(
+    pdf: Annotated[Path, typer.Argument(callback=_existing, help="PDF to look for.")],
+    folders: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Folders to search. Default: the one the PDF is in."),
+    ] = None,
+    content: Annotated[
+        bool,
+        typer.Option(
+            "--content",
+            help="Also compare text and images, for PDFs that lost their mark. Slow: reads "
+            "every page.",
+        ),
+    ] = False,
+    recursive: RecursiveOption = True,
+    workers: Annotated[
+        int | None,
+        typer.Option(
+            "--workers", "-j", min=1, help="Parallel processes for --content. Default: CPU cores."
+        ),
+    ] = None,
+) -> None:
+    """Find the original of a PDF, and the parts and copies made from it, wherever they are now.
+
+    Names do not matter: the tools that make the copies write into each one the SHA-256 of its
+    original. What is only a clue is listed apart. No file is changed.
+    """
+    if not pdf.is_file():
+        err.print(f"[red]Not a file: {_esc(str(pdf))}[/]")
+        raise typer.Exit(code=2)
+    places: list[Path] = []
+    for folder in folders or [pdf.resolve().parent]:
+        place = existing_path(folder)
+        if not place.is_dir():
+            err.print(f"[red]Not a folder: {_esc(str(folder))}[/]")
+            raise typer.Exit(code=2)
+        places.append(place)
+    try:
+        with _progress() as progress:
+            task = progress.add_task("Reading marks", total=None)
+            result, others = trace(
+                pdf,
+                places,
+                recursive=recursive,
+                on_progress=lambda done, total: progress.update(task, completed=done, total=total),
+            )
+            if content:
+                task2 = progress.add_task("Comparing content", total=None)
+                add_content_clues(
+                    result,
+                    others,
+                    workers=workers,
+                    on_progress=lambda done, total: progress.update(
+                        task2, completed=done, total=total
+                    ),
+                )
+    except TraceError as exc:
+        err.print(f"[red]{_esc(str(pdf))}: {_esc(str(exc))}[/]")
+        raise typer.Exit(code=1) from exc
+    _print_trace(result)
+    out.print(f"Searched {_files(result.looked_at)} in {_esc(', '.join(map(str, places)))}")
+    if result.unreadable:
+        out.print(f"[yellow]Could not be read ({len(result.unreadable)}):[/]")
+        for found, why in result.unreadable[:_MAX_LISTED]:
+            out.print(f"  {_esc(found.path)}: {_esc(why)}")
+        if len(result.unreadable) > _MAX_LISTED:
+            out.print(f"  ... and {len(result.unreadable) - _MAX_LISTED} more")
+    if result.cloud_only:
+        out.print(f"[yellow]Skipped {result.cloud_only} online-only (cloud) files.[/]")
+    if result.unreadable_dirs:
+        out.print(f"[yellow]Could not read {len(result.unreadable_dirs)} folders.[/]")
 
 
 @config_app.command("show")
